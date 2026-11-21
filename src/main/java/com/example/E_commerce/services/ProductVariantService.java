@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.example.E_commerce.dto.requests.ProductVariantRequest;
 import com.example.E_commerce.dto.responses.ProductVariantResponse;
@@ -12,6 +13,7 @@ import com.example.E_commerce.exception.DuplicateSkuException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
 import com.example.E_commerce.mappers.ProductVariantMapper;
 import com.example.E_commerce.models.ProductVariant;
+import com.example.E_commerce.repository.ProductRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
 
 
@@ -20,10 +22,12 @@ public class ProductVariantService {
 
     private final ProductVariantMapper productVariantMapper;
     private final ProductVariantRepository productVariantRepository;
+    private final ProductRepository productRepository;
 
-    public ProductVariantService(ProductVariantMapper productVariantMapper, ProductVariantRepository productVariantRepository){
+    public ProductVariantService(ProductVariantMapper productVariantMapper, ProductVariantRepository productVariantRepository, ProductRepository productRepository){
         this.productVariantMapper = productVariantMapper;
         this.productVariantRepository = productVariantRepository;
+        this.productRepository = productRepository;
     }
 
     public ProductVariantResponse create(ProductVariantRequest request){
@@ -50,12 +54,44 @@ public class ProductVariantService {
                                        .map(productVariantMapper::toResponse).collect(Collectors.toList());
     }
 
+    public ProductVariantResponse getById(Long id){
+        return productVariantMapper.toResponse(getEntity(id));
+    }
+
+    @Transactional 
+    public ProductVariantResponse update(Long id, ProductVariantRequest request){
+        ProductVariant productVariant = getEntity(id);
+        
+        productVariant.setProductId(request.getProductId());
+        productVariant.setSku(request.getSku());
+        productVariant.setVariantName(request.getVariantName());
+        productVariant.setPrice(request.getPrice());
+        productVariant.setCost(request.getCost());
+        productVariant.setStockQuantity(request.getStockQuantity());
+        productVariant.setIsActive(request.getIsActive());
+
+        ProductVariant saved = productVariantRepository.save(productVariant);
+        return productVariantMapper.toResponse(saved);
+    }
+
+    @Transactional 
+    public void delete(Long id){
+        ProductVariant variant = getEntity(id);
+        
+        productVariantRepository.delete(variant);
+    }
+
     private void validate(ProductVariantRequest request){
         if(productVariantRepository.existsBySku(request.getSku())){
             throw new DuplicateSkuException("SKU already exists");
         }
-        if(productVariantRepository.existsById(request.getProductId())){
-            throw new ResourceNotFoundException("Product not found with id: " + request.getProductId());
+        if(!productRepository.existsById(request.getProductId())){
+            throw new ResourceNotFoundException("Product-variants not found with id: " + request.getProductId());
         }
+    }
+
+    private ProductVariant getEntity(Long id){
+        return productVariantRepository.findById(id)
+                                       .orElseThrow(() -> new ResourceNotFoundException("Product-variants not found with id: " + id));
     }
 }
