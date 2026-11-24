@@ -16,7 +16,7 @@ Request/response format: `application/json`
 
 | Role | Description |
 | --- | --- |
-| `USER` | Default role for registered customers. Can manage their own profile and their own addresses, and read the catalog |
+| `USER` | Default role for registered customers. Can manage their own profile and their own addresses, place and manage their own orders, and read the catalog |
 | `ADMIN` | Full access to customers, categories, products, and addresses |
 
 Tokens expire after 60 minutes by default (`JWT_EXPIRATION_MINUTES`). Send the token on every protected request:
@@ -113,8 +113,11 @@ Error: `401` with message `Invalid email or password`.
 | POST `/api/address` | no | own `customerId` only | any customer |
 | GET `/api/address` | no | own addresses only | all or filtered |
 | GET/PUT/DELETE `/api/address/{id}` | no | owner only | any |
+| POST `/api/order` | no | own `customerId` only | any customer |
+| GET `/api/order` | no | own orders only | all or filtered by `customerId` |
+| GET/PUT/DELETE `/api/order/{id}` | no | own orders only | any |
 
-Requests for another customer's profile or address return `404` to avoid revealing that the resource exists. Missing or invalid tokens return `401`; insufficient roles return `403`.
+Requests for another customer's profile, address, or order return `404` to avoid revealing that the resource exists. Missing or invalid tokens return `401`; insufficient roles return `403`.
 
 An initial admin can be bootstrapped with the `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment variables, or by promoting an existing customer:
 
@@ -138,10 +141,10 @@ All business errors use this shape:
 
 | HTTP status | error value | Meaning |
 | --- | --- | --- |
-| 400 | Bad request | Invalid parent category, invalid sort field, invalid sort direction, or password longer than 72 bytes |
+| 400 | Bad request | Invalid parent category, invalid sort field, invalid sort direction, password longer than 72 bytes, or order discount greater than subtotal |
 | 401 | Unauthorized | Missing or invalid token, or invalid login credentials |
 | 403 | Forbidden | The token's role or ownership does not allow the operation |
-| 404 | Not found | Customer, category, product, product variant, address, parent category, or a variant's product not found; also returned when a USER requests another customer's profile or address |
+| 404 | Not found | Customer, category, product, product variant, address, order, parent category, or a variant's product not found; also returned when a USER requests another customer's profile, address, or order |
 | 409 | Duplicate | Email, slug, product name, or SKU already used |
 | 409 | Conflict | Category cannot be deleted because it still has products |
 | 400 | (Spring default) | Missing or invalid request fields |
@@ -177,10 +180,6 @@ The server stores `password` as a BCrypt hash; the hash is never returned in res
 ### POST /api/customer
 
 Create a customer. **ADMIN only.** The account is created with role `USER`; use `PUT /api/customer/{id}/role` to promote it, or `POST /api/auth/register` for public registration. Returns `201 Created`.
-
-### POST /api/customer
-
-Create a customer. Returns `201 Created`.
 
 ```json
 {
@@ -892,3 +891,214 @@ Requires authentication; any `USER` or `ADMIN` can call it. Returns `204 No Cont
 Example: `DELETE /api/product-variants/1`
 
 Error: `404` with message `Product-variants not found with id: 999`.
+
+---
+
+## Orders
+
+Every order endpoint requires authentication. There is no separate customer and admin endpoint: a `USER` works only with orders and `customerId` values of their own account, while an `ADMIN` can work with any customer's orders.
+
+An order has no line items. The caller supplies `subtotal` and `discount`, and the server stores `total = subtotal - discount`. An order is always created with status `pending`; the API has no endpoint to change `status` after creation.
+
+### Order fields (used by POST and PUT)
+
+| Field | Type | Required | Example | Notes |
+| --- | --- | --- | --- | --- |
+| customerId | number | yes | `1` | A `USER` must send their own customer ID; `ADMIN` can use any |
+| shippingAddressId | number or null | no | `1` | Must belong to `customerId` when set. Used as a reference only; the address is not re-read into the shipping fields |
+| shippingRecipientName | string | yes | `"Reth Chhaiya"` | Max 255 characters |
+| shippingPhone | string | yes | `"012345678"` | Max 20 characters |
+| shippingAddressLine | string | yes | `"Street 1, Sangkat 2"` | Max 255 characters |
+| shippingCity | string | yes | `"Phnom Penh"` | Max 100 characters |
+| shippingProvince | string | yes | `"Phnom Penh"` | Max 100 characters |
+| subtotal | number | yes | `49.98` | At least `0`. Up to 10 integer digits and 2 decimals |
+| discount | number or null | no | `5.00` | At least `0`. Defaults to `0` when omitted or `null`. Cannot be greater than `subtotal` |
+
+`status`, `total`, `createdAt`, and `updatedAt` are set by the server and are never accepted in request bodies.
+
+### Order response fields
+
+| Field | Type | Example | Notes |
+| --- | --- | --- | --- |
+| id | number | `1` | Generated by the server |
+| customerId | number | `1` | |
+| shippingAddressId | number or null | `1` | `null` when no address was referenced, or after the referenced address is deleted |
+| shippingRecipientName | string | `"Reth Chhaiya"` | |
+| shippingPhone | string | `"012345678"` | |
+| shippingAddressLine | string | `"Street 1, Sangkat 2"` | |
+| shippingCity | string | `"Phnom Penh"` | |
+| shippingProvince | string | `"Phnom Penh"` | |
+| status | string | `"pending"` | One of `pending`, `paid`, `shipped`, `delivered`, `cancelled`, `refunded`. Always `pending` on create |
+| subtotal | number | `49.98` | |
+| discount | number | `5.00` | `0` when none was supplied |
+| total | number | `44.98` | Always `subtotal - discount` |
+| createdAt | string | `"2026-11-24T09:30:00.123456"` | ISO date-time, set by the server |
+| updatedAt | string | `"2026-11-24T09:30:00.123456"` | ISO date-time, refreshed on update |
+
+### POST /api/order
+
+Create an order. A `USER` can create an order only for their own `customerId`; `ADMIN` can create an order for any customer. Returns `201 Created`.
+
+```json
+{
+  "customerId": 1,
+  "shippingAddressId": 1,
+  "shippingRecipientName": "Reth Chhaiya",
+  "shippingPhone": "012345678",
+  "shippingAddressLine": "Street 1, Sangkat 2",
+  "shippingCity": "Phnom Penh",
+  "shippingProvince": "Phnom Penh",
+  "subtotal": 49.98,
+  "discount": 5.00
+}
+```
+
+Response:
+
+```json
+{
+  "id": 1,
+  "customerId": 1,
+  "shippingAddressId": 1,
+  "shippingRecipientName": "Reth Chhaiya",
+  "shippingPhone": "012345678",
+  "shippingAddressLine": "Street 1, Sangkat 2",
+  "shippingCity": "Phnom Penh",
+  "shippingProvince": "Phnom Penh",
+  "status": "pending",
+  "subtotal": 49.98,
+  "discount": 5.00,
+  "total": 44.98,
+  "createdAt": "2026-11-24T09:30:00.123456",
+  "updatedAt": "2026-11-24T09:30:00.123456"
+}
+```
+
+Errors:
+- `403` with message `Access denied` when a `USER` sends another customer's `customerId`
+- `404` with message `Customer not found` when `customerId` does not exist
+- `404` with message `Address not found with id: 999` when `shippingAddressId` does not exist or does not belong to `customerId`
+- `400` with message `Discount cannot be greater than subtotal`
+- `400` (Spring default) for missing or invalid fields
+
+### GET /api/order
+
+Returns `200 OK` with an array of orders. A `USER` only ever receives their own orders; `ADMIN` receives all orders or filters by `customerId`. The response is not sorted or paginated.
+
+Query parameters:
+
+| Parameter | Type | Default | Example | Notes |
+| --- | --- | --- | --- | --- |
+| customerId | number | not set | `1` | `ADMIN` only. When set, only orders belonging to this customer are returned. Ignored for `USER` |
+
+Examples:
+- `GET /api/order`
+- `GET /api/order?customerId=1` (`ADMIN`)
+
+```json
+[
+  {
+    "id": 1,
+    "customerId": 1,
+    "shippingAddressId": 1,
+    "shippingRecipientName": "Reth Chhaiya",
+    "shippingPhone": "012345678",
+    "shippingAddressLine": "Street 1, Sangkat 2",
+    "shippingCity": "Phnom Penh",
+    "shippingProvince": "Phnom Penh",
+    "status": "pending",
+    "subtotal": 49.98,
+    "discount": 5.00,
+    "total": 44.98,
+    "createdAt": "2026-11-24T09:30:00.123456",
+    "updatedAt": "2026-11-24T09:30:00.123456"
+  }
+]
+```
+
+### GET /api/order/{id}
+
+Returns `200 OK` with one order. A `USER` can read only their own orders; `ADMIN` can read any.
+
+Example: `GET /api/order/1`
+
+```json
+{
+  "id": 1,
+  "customerId": 1,
+  "shippingAddressId": 1,
+  "shippingRecipientName": "Reth Chhaiya",
+  "shippingPhone": "012345678",
+  "shippingAddressLine": "Street 1, Sangkat 2",
+  "shippingCity": "Phnom Penh",
+  "shippingProvince": "Phnom Penh",
+  "status": "pending",
+  "subtotal": 49.98,
+  "discount": 5.00,
+  "total": 44.98,
+  "createdAt": "2026-11-24T09:30:00.123456",
+  "updatedAt": "2026-11-24T09:30:00.123456"
+}
+```
+
+Error: `404` with message `Order not found with id: 999` (also when a `USER` requests another customer's order).
+
+### PUT /api/order/{id}
+
+Update all fields of an order. A `USER` can update only their own orders and must keep their own `customerId`; `ADMIN` can update any order. Send the same body as POST. Returns `200 OK` with the updated order.
+
+Example: `PUT /api/order/1`
+
+```json
+{
+  "customerId": 1,
+  "shippingAddressId": 1,
+  "shippingRecipientName": "Reth Chhaiya Jr",
+  "shippingPhone": "987654321",
+  "shippingAddressLine": "Street 9, Sangkat 3",
+  "shippingCity": "Phnom Penh",
+  "shippingProvince": "Phnom Penh",
+  "subtotal": 59.98,
+  "discount": 10.00
+}
+```
+
+Response:
+
+```json
+{
+  "id": 1,
+  "customerId": 1,
+  "shippingAddressId": 1,
+  "shippingRecipientName": "Reth Chhaiya Jr",
+  "shippingPhone": "987654321",
+  "shippingAddressLine": "Street 9, Sangkat 3",
+  "shippingCity": "Phnom Penh",
+  "shippingProvince": "Phnom Penh",
+  "status": "pending",
+  "subtotal": 59.98,
+  "discount": 10.00,
+  "total": 49.98,
+  "createdAt": "2026-11-24T09:30:00.123456",
+  "updatedAt": "2026-11-24T11:45:12.654321"
+}
+```
+
+`status` and `createdAt` never change. `updatedAt` is refreshed and `total` is recomputed on every update.
+
+Errors:
+- `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
+- `403` with message `Access denied` when a `USER` sends another customer's `customerId`
+- `404` with message `Customer not found`
+- `404` with message `Address not found with id: 999`
+- `400` with message `Discount cannot be greater than subtotal`
+
+### DELETE /api/order/{id}
+
+Returns `200 OK` with an empty body. A `USER` can delete only their own orders; `ADMIN` can delete any.
+
+Example: `DELETE /api/order/1`
+
+Error: `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order).
+
+Note: deleting a customer that still has orders is blocked by a database foreign key and fails with a server error. Deleting a referenced address is allowed; the order keeps its shipping field values and its `shippingAddressId` becomes `null`.

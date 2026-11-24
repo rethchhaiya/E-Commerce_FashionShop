@@ -7,6 +7,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.example.E_commerce.dto.requests.ProductRequest;
 import com.example.E_commerce.dto.responses.ProductResponse;
@@ -38,6 +39,7 @@ public class ProductService {
         this.productMapper = productMapper;
     }
 
+    @Transactional 
     public ProductResponse create(ProductRequest request){
         validateCategory(request.getCategoryId());
 
@@ -74,6 +76,7 @@ public class ProductService {
         return productMapper.toResponse(getEntity(id));
     }
 
+    @Transactional 
     public ProductResponse update(Long id, ProductRequest request){
 
         Product product = getEntity(id);
@@ -95,6 +98,7 @@ public class ProductService {
         return productMapper.toResponse(saved);
     }
 
+    @Transactional 
     public void delete(Long id){
         productRepository.delete(getEntity(id));
     }

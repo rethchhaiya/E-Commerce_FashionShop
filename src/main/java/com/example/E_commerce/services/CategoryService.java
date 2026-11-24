@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.example.E_commerce.dto.requests.CategoryRequest;
 import com.example.E_commerce.dto.responses.CategoryResponse;
@@ -29,6 +30,7 @@ public class CategoryService {
         this.categoryMapper = categoryMapper;
     }
 
+    @Transactional 
     public CategoryResponse create(CategoryRequest request){
         if(categoryRepository.existsBySlug(request.getSlug())){
             throw new DuplicateSlugException("Category slug already exists: " + request.getSlug());
@@ -53,6 +55,7 @@ public class CategoryService {
         return categoryMapper.toResponse(getEntity(id));
     }
 
+    @Transactional 
     public CategoryResponse update(Long id, CategoryRequest request){
 
         Category category = getEntity(id);
@@ -71,6 +74,7 @@ public class CategoryService {
         return categoryMapper.toResponse(saved);
     }
 
+    @Transactional 
     public void delete(Long id){
         Category category = getEntity(id);
 

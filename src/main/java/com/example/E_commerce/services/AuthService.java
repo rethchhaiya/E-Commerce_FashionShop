@@ -2,6 +2,7 @@ package com.example.E_commerce.services;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.example.E_commerce.dto.requests.CustomerRequest;
 import com.example.E_commerce.dto.requests.LoginRequest;
@@ -29,6 +30,7 @@ public class AuthService {
         this.jwtService = jwtService;
     }
 
+    @Transactional 
     public AuthResponse register(CustomerRequest request){
         CustomerResponse customerResponse = customerService.create(request);
 

@@ -30,6 +30,7 @@ public class ProductVariantService {
         this.productRepository = productRepository;
     }
 
+    @Transactional 
     public ProductVariantResponse create(ProductVariantRequest request){
 
         //check if productId is exists or not

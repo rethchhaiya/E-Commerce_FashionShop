@@ -7,6 +7,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.example.E_commerce.dto.requests.CustomerRequest;
 import com.example.E_commerce.dto.responses.CustomerResponse;
@@ -19,7 +20,6 @@ import com.example.E_commerce.models.Role;
 import com.example.E_commerce.repository.CustomerRepository;
 import com.example.E_commerce.security.CurrentUserService;
 
-import jakarta.transaction.Transactional;
 
 @Service 
 public class CustomerService {
@@ -36,6 +36,7 @@ public class CustomerService {
         this.currentUserService = currentUserService;
     }
 
+    @Transactional 
     public CustomerResponse create(CustomerRequest request){
         if(customerReposity.existsByEmail(request.getEmail())){
             throw new DuplicateEmailException("Email already exist");
@@ -117,6 +118,7 @@ public class CustomerService {
         return customerMapper.toResponse(customerReposity.save(customer));
     }
 
+    @Transactional 
     public void delete(Long id){
         Customer customer = getEntity(id);
 
