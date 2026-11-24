@@ -45,11 +45,11 @@ public class OrderService {
     public OrderResponse create(OrderRequest request){
         Customer current = currentUserService.getCurrentCustomer();
         requireAdminOrCustomer(current, request.getCustomerId());
-        validateCustomer(request.getCustomerId());
+        Customer customer = getCustomer(request.getCustomerId());
         validateShippingAddress(request.getCustomerId(), request.getShippingAddressId());
 
         Order order = new Order();
-        order.setCustomerId(request.getCustomerId());
+        order.setCustomer(customer);
         copyRequest(order, request);
         order.setStatus(OrderStatus.pending);
         order.setTotal(calculateTotal(request.getSubtotal(), request.getDiscount()));
@@ -67,7 +67,7 @@ public class OrderService {
 
         List<Order> orders = filterCustomerId == null
             ? orderRepository.findAll()
-            : orderRepository.findByCustomerId(filterCustomerId);
+            : orderRepository.findByCustomer_Id(filterCustomerId);
 
         return orders.stream().map(orderMapper::toResponse).collect(Collectors.toList());
     }
@@ -81,10 +81,10 @@ public class OrderService {
         Order order = getAccessibleEntity(id);
         Customer current = currentUserService.getCurrentCustomer();
         requireAdminOrCustomer(current, request.getCustomerId());
-        validateCustomer(request.getCustomerId());
+        Customer customer = getCustomer(request.getCustomerId());
         validateShippingAddress(request.getCustomerId(), request.getShippingAddressId());
 
-        order.setCustomerId(request.getCustomerId());
+        order.setCustomer(customer);
         copyRequest(order, request);
         order.setTotal(calculateTotal(request.getSubtotal(), request.getDiscount()));
         order.setUpdatedAt(LocalDateTime.now());
@@ -133,17 +133,16 @@ public class OrderService {
         }
     }
 
-    private void validateCustomer(Long customerId){
-        if(!customerRepository.existsById(customerId)){
-            throw new ResourceNotFoundException("Customer not found");
-        }
+    private Customer getCustomer(Long customerId){
+        return customerRepository.findById(customerId)
+            .orElseThrow(() -> new ResourceNotFoundException("Customer not found"));
     }
 
     private Order getAccessibleEntity(Long id){
         Order order = getEntity(id);
         Customer current = currentUserService.getCurrentCustomer();
 
-        if(!currentUserService.isAdmin(current) && !current.getId().equals(order.getCustomerId())){
+        if(!currentUserService.isAdmin(current) && !current.getId().equals(order.getCustomer().getId())){
             throw new ResourceNotFoundException("Order not found with id: " + id);
         }
 

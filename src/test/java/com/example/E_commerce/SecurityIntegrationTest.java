@@ -15,6 +15,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.annotation.Transactional;
@@ -136,6 +137,68 @@ class SecurityIntegrationTest {
         mockMvc.perform(get("/api/customer")).andExpect(status().isOk());
     }
 
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void adminSeesCustomerDetailsOnOrders() throws Exception {
+        MvcResult created = mockMvc.perform(post("/api/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderJson(user.getId())))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.customerId").value(user.getId()))
+            .andExpect(jsonPath("$.customer.id").value(user.getId()))
+            .andExpect(jsonPath("$.customer.userName").value("Test USER"))
+            .andExpect(jsonPath("$.customer.email").value("user@test.local"))
+            .andReturn();
+
+        Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(get("/api/order/" + orderId))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.customer.email").value("user@test.local"));
+    }
+
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void adminListsOrdersWithCustomerDetails() throws Exception {
+        mockMvc.perform(post("/api/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderJson(user.getId())))
+            .andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/order").param("customerId", String.valueOf(user.getId())))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].customer.id").value(user.getId()))
+            .andExpect(jsonPath("$[0].customer.userName").value("Test USER"))
+            .andExpect(jsonPath("$[0].customer.email").value("user@test.local"));
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void userSeesOwnCustomerDetailsOnOrder() throws Exception {
+        mockMvc.perform(post("/api/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderJson(user.getId())))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.customer.id").value(user.getId()))
+            .andExpect(jsonPath("$.customer.email").value("user@test.local"));
+    }
+
+    @Test
+    void userCannotSeeAnotherCustomersOrder() throws Exception {
+        MvcResult created = mockMvc.perform(post("/api/order")
+                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderJson(other.getId())))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(get("/api/order/" + orderId)
+                .with(SecurityMockMvcRequestPostProcessors.user("user@test.local").roles("USER")))
+            .andExpect(status().isNotFound());
+    }
+
     private Customer createCustomer(String email, Role role){
         Customer customer = new Customer();
         customer.setUserName("Test " + role);
@@ -156,6 +219,19 @@ class SecurityIntegrationTest {
             "\"city\":\"Phnom Penh\"," +
             "\"province\":\"Phnom Penh\"," +
             "\"isDefault\":false" +
+        "}";
+    }
+
+    private String orderJson(Long customerId){
+        return "{" +
+            "\"customerId\":" + customerId + "," +
+            "\"shippingRecipientName\":\"Recipient\"," +
+            "\"shippingPhone\":\"012345678\"," +
+            "\"shippingAddressLine\":\"Street 1\"," +
+            "\"shippingCity\":\"Phnom Penh\"," +
+            "\"shippingProvince\":\"Phnom Penh\"," +
+            "\"subtotal\":49.98," +
+            "\"discount\":5.00" +
         "}";
     }
 }

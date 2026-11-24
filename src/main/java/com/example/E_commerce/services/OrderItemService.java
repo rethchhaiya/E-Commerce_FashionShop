@@ -67,7 +67,7 @@ public class OrderItemService {
                                       .map(orderItemMapper::toResponse).collect(Collectors.toList());
         }
 
-        List<Long> orderIds = orderRepository.findByCustomerId(current.getId()).stream()
+        List<Long> orderIds = orderRepository.findByCustomer_Id(current.getId()).stream()
                                               .map(Order::getId).collect(Collectors.toList());
 
         if(orderIds.isEmpty()){
@@ -127,7 +127,7 @@ public class OrderItemService {
 
         Customer current = currentUserService.getCurrentCustomer();
 
-        if(!currentUserService.isAdmin(current) && !current.getId().equals(order.getCustomerId())){
+        if(!currentUserService.isAdmin(current) && !current.getId().equals(order.getCustomer().getId())){
             throw new ResourceNotFoundException("Order not found with id: " + orderId);
         }
 

@@ -16,6 +16,7 @@ public class OrderResponse {
 
     private Long id;
     private Long customerId;
+    private OrderCustomerResponse customer;
     private Long shippingAddressId;
     private String shippingRecipientName;
     private String shippingPhone;
