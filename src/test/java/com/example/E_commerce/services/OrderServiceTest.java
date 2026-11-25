@@ -1,7 +1,11 @@
 package com.example.E_commerce.services;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -13,19 +17,27 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.example.E_commerce.dto.requests.OrderItemLineRequest;
 import com.example.E_commerce.dto.requests.OrderRequest;
 import com.example.E_commerce.dto.responses.OrderResponse;
+import com.example.E_commerce.exception.DuplicateResourceException;
+import com.example.E_commerce.exception.InsufficientStockException;
 import com.example.E_commerce.mappers.OrderMapper;
 import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.Order;
+import com.example.E_commerce.models.OrderItem;
 import com.example.E_commerce.models.OrderStatus;
+import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.models.Role;
 import com.example.E_commerce.repository.AddressRepository;
 import com.example.E_commerce.repository.CustomerRepository;
+import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
+import com.example.E_commerce.repository.ProductVariantRepository;
 import com.example.E_commerce.security.CurrentUserService;
 
 @ExtendWith(MockitoExtension.class)
@@ -41,6 +53,15 @@ class OrderServiceTest {
     private AddressRepository addressRepository;
 
     @Mock
+    private ProductVariantRepository productVariantRepository;
+
+    @Mock
+    private OrderItemRepository orderItemRepository;
+
+    @Mock
+    private InventoryService inventoryService;
+
+    @Mock
     private CurrentUserService currentUserService;
 
     private final OrderMapper orderMapper = new OrderMapper();
@@ -49,7 +70,7 @@ class OrderServiceTest {
 
     @BeforeEach
     void setUp(){
-        orderService = new OrderService(orderRepository, customerRepository, addressRepository, orderMapper, currentUserService);
+        orderService = new OrderService(orderRepository, customerRepository, addressRepository, productVariantRepository, orderItemRepository, inventoryService, orderMapper, currentUserService);
     }
 
     @Test
@@ -145,6 +166,84 @@ class OrderServiceTest {
         assertThat(response.getCustomer().getEmail()).isEqualTo("other@example.com");
     }
 
+    @Test
+    void createWithItemsDecrementsStockAndSnapshotsVariantPrices(){
+        Customer user = customer(1L, "Reth Chhaiya", "reth@example.com", Role.USER);
+        ProductVariant variant = variant(5L, "TSHIRT-BLK-M", "19.99", "9.50", 10);
+
+        when(currentUserService.getCurrentCustomer()).thenReturn(user);
+        when(currentUserService.isAdmin(user)).thenReturn(false);
+        when(customerRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(productVariantRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(variant));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> {
+            Order order = invocation.getArgument(0);
+            order.setId(10L);
+            return order;
+        });
+
+        OrderRequest request = request(1L);
+        request.setSubtotal(null);
+        request.setItems(List.of(item(5L, 2)));
+
+        OrderResponse response = orderService.create(request);
+
+        assertThat(response.getSubtotal()).isEqualByComparingTo("39.98");
+        assertThat(response.getTotal()).isEqualByComparingTo("34.98");
+
+        ArgumentCaptor<OrderItem> itemCaptor = ArgumentCaptor.forClass(OrderItem.class);
+        verify(orderItemRepository).save(itemCaptor.capture());
+        assertThat(itemCaptor.getValue().getOrderId()).isEqualTo(10L);
+        assertThat(itemCaptor.getValue().getVariantId()).isEqualTo(5L);
+        assertThat(itemCaptor.getValue().getQuantity()).isEqualTo(2);
+        assertThat(itemCaptor.getValue().getUnitPrice()).isEqualByComparingTo("19.99");
+        assertThat(itemCaptor.getValue().getUnitCost()).isEqualByComparingTo("9.50");
+
+        verify(inventoryService).recordSale(variant, 2, 10L, 1L, null);
+    }
+
+    @Test
+    void createWithItemsRejectsInsufficientStock(){
+        Customer user = customer(1L, "Reth Chhaiya", "reth@example.com", Role.USER);
+        ProductVariant variant = variant(5L, "TSHIRT-BLK-M", "19.99", "9.50", 1);
+
+        when(currentUserService.getCurrentCustomer()).thenReturn(user);
+        when(currentUserService.isAdmin(user)).thenReturn(false);
+        when(customerRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(productVariantRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(variant));
+
+        OrderRequest request = request(1L);
+        request.setSubtotal(null);
+        request.setItems(List.of(item(5L, 2)));
+
+        assertThatThrownBy(() -> orderService.create(request))
+            .isInstanceOf(InsufficientStockException.class)
+            .hasMessageContaining("Insufficient stock");
+
+        verify(orderRepository, never()).save(any(Order.class));
+        verify(inventoryService, never()).recordSale(any(ProductVariant.class), anyInt(), anyLong(), anyLong(), isNull());
+    }
+
+    @Test
+    void createWithItemsRejectsDuplicateVariant(){
+        Customer user = customer(1L, "Reth Chhaiya", "reth@example.com", Role.USER);
+        ProductVariant variant = variant(5L, "TSHIRT-BLK-M", "19.99", "9.50", 10);
+
+        when(currentUserService.getCurrentCustomer()).thenReturn(user);
+        when(currentUserService.isAdmin(user)).thenReturn(false);
+        when(customerRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(productVariantRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(variant));
+
+        OrderRequest request = request(1L);
+        request.setSubtotal(null);
+        request.setItems(List.of(item(5L, 1), item(5L, 1)));
+
+        assertThatThrownBy(() -> orderService.create(request))
+            .isInstanceOf(DuplicateResourceException.class)
+            .hasMessage("This variant is already in the order");
+
+        verify(orderRepository, never()).save(any(Order.class));
+    }
+
     private Customer customer(Long id, String userName, String email, Role role){
         Customer customer = new Customer();
         customer.setId(id);
@@ -182,5 +281,23 @@ class OrderServiceTest {
         request.setSubtotal(new BigDecimal("49.98"));
         request.setDiscount(new BigDecimal("5.00"));
         return request;
+    }
+
+    private ProductVariant variant(Long id, String sku, String price, String cost, int stock){
+        ProductVariant variant = new ProductVariant();
+        variant.setId(id);
+        variant.setSku(sku);
+        variant.setPrice(new BigDecimal(price));
+        variant.setCost(new BigDecimal(cost));
+        variant.setStockQuantity(stock);
+        variant.setIsActive(true);
+        return variant;
+    }
+
+    private OrderItemLineRequest item(Long variantId, int quantity){
+        OrderItemLineRequest item = new OrderItemLineRequest();
+        item.setVariantId(variantId);
+        item.setQuantity(quantity);
+        return item;
     }
 }

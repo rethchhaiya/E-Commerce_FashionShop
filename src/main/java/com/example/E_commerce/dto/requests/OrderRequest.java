@@ -1,7 +1,9 @@
 package com.example.E_commerce.dto.requests;
 
 import java.math.BigDecimal;
+import java.util.List;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
@@ -39,7 +41,6 @@ public class OrderRequest {
     @Size(max = 100)
     private String shippingProvince;
 
-    @NotNull
     @DecimalMin(value = "0.00")
     @Digits(integer = 10, fraction = 2)
     private BigDecimal subtotal;
@@ -47,4 +48,6 @@ public class OrderRequest {
     @DecimalMin(value = "0.00")
     @Digits(integer = 10, fraction = 2)
     private BigDecimal discount;
+
+    private List<@Valid OrderItemLineRequest> items;
 }

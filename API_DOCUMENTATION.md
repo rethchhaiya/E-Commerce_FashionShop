@@ -116,6 +116,8 @@ Error: `401` with message `Invalid email or password`.
 | POST `/api/order` | no | own `customerId` only | any customer |
 | GET `/api/order` | no | own orders only | all or filtered by `customerId` |
 | GET/PUT/DELETE `/api/order/{id}` | no | own orders only | any |
+| GET `/api/inventory` | no | no | yes |
+| POST `/api/inventory/adjustments` | no | no | yes |
 
 Requests for another customer's profile, address, or order return `404` to avoid revealing that the resource exists. Missing or invalid tokens return `401`; insufficient roles return `403`.
 
@@ -145,8 +147,8 @@ All business errors use this shape:
 | 401 | Unauthorized | Missing or invalid token, or invalid login credentials |
 | 403 | Forbidden | The token's role or ownership does not allow the operation |
 | 404 | Not found | Customer, category, product, product variant, address, order, parent category, or a variant's product not found; also returned when a USER requests another customer's profile, address, or order |
-| 409 | Duplicate | Email, slug, product name, or SKU already used |
-| 409 | Conflict | Category cannot be deleted because it still has products |
+| 409 | Duplicate | Email, slug, product name, or SKU already used; a variant is listed twice in an order |
+| 409 | Conflict | Category cannot be deleted because it still has products; insufficient stock for an order or adjustment |
 | 400 | (Spring default) | Missing or invalid request fields |
 
 ---
@@ -898,7 +900,9 @@ Error: `404` with message `Product-variants not found with id: 999`.
 
 Every order endpoint requires authentication. There is no separate customer and admin endpoint: a `USER` works only with orders and `customerId` values of their own account, while an `ADMIN` can work with any customer's orders. Every order response includes a `customer` summary (`id`, `userName`, `email`) so an `ADMIN` can tell who placed each order.
 
-An order has no line items. The caller supplies `subtotal` and `discount`, and the server stores `total = subtotal - discount`. An order is always created with status `pending`; the API has no endpoint to change `status` after creation.
+An order can include line items at creation through `items`. When `items` are supplied, the server reads each variant's current `price` and `cost`, creates the order items, computes `subtotal` from those prices, and decrements stock in the same transaction. Each line writes a `sale` row to the inventory ledger. Without `items`, the caller supplies `subtotal` and no stock movement is recorded.
+
+Items added later through `POST /api/order-items` also decrement stock; updating or deleting an order item adjusts or restores it. The caller supplies `discount`, and the server stores `total = subtotal - discount`. An order is always created with status `pending`; the API has no endpoint to change `status` after creation.
 
 ### Order fields (used by POST and PUT)
 
@@ -911,8 +915,11 @@ An order has no line items. The caller supplies `subtotal` and `discount`, and t
 | shippingAddressLine | string | yes | `"Street 1, Sangkat 2"` | Max 255 characters |
 | shippingCity | string | yes | `"Phnom Penh"` | Max 100 characters |
 | shippingProvince | string | yes | `"Phnom Penh"` | Max 100 characters |
-| subtotal | number | yes | `49.98` | At least `0`. Up to 10 integer digits and 2 decimals |
+| subtotal | number | required when `items` is absent | `49.98` | At least `0`. Up to 10 integer digits and 2 decimals. Ignored when `items` is supplied |
 | discount | number or null | no | `5.00` | At least `0`. Defaults to `0` when omitted or `null`. Cannot be greater than `subtotal` |
+| items | array | no | see below | Line items to create with the order. When supplied, the server computes `subtotal` and decrements stock |
+| items[].variantId | number | yes inside an item | `1` | ID of an existing product variant |
+| items[].quantity | integer | yes inside an item | `2` | At least `1`. Cannot exceed the variant's `stockQuantity` |
 
 `status`, `total`, `createdAt`, and `updatedAt` are set by the server and are never accepted in request bodies.
 
@@ -943,6 +950,8 @@ An order has no line items. The caller supplies `subtotal` and `discount`, and t
 
 Create an order. A `USER` can create an order only for their own `customerId`; `ADMIN` can create an order for any customer. Returns `201 Created`.
 
+Order without line items (manual `subtotal`):
+
 ```json
 {
   "customerId": 1,
@@ -954,6 +963,24 @@ Create an order. A `USER` can create an order only for their own `customerId`; `
   "shippingProvince": "Phnom Penh",
   "subtotal": 49.98,
   "discount": 5.00
+}
+```
+
+Order with line items (server computes `subtotal` and decrements stock):
+
+```json
+{
+  "customerId": 1,
+  "shippingAddressId": 1,
+  "shippingRecipientName": "Reth Chhaiya",
+  "shippingPhone": "012345678",
+  "shippingAddressLine": "Street 1, Sangkat 2",
+  "shippingCity": "Phnom Penh",
+  "shippingProvince": "Phnom Penh",
+  "discount": 5.00,
+  "items": [
+    { "variantId": 1, "quantity": 2 }
+  ]
 }
 ```
 
@@ -987,6 +1014,10 @@ Errors:
 - `403` with message `Access denied` when a `USER` sends another customer's `customerId`
 - `404` with message `Customer not found` when `customerId` does not exist
 - `404` with message `Address not found with id: 999` when `shippingAddressId` does not exist or does not belong to `customerId`
+- `404` with message `Product-variants not found with id: 999` when an item's `variantId` does not exist
+- `409` with message `Insufficient stock for SKU ...` when an item's `quantity` exceeds the variant's stock
+- `409` with message `This variant is already in the order` when a variant appears twice in `items`
+- `400` with message `Subtotal is required when the order has no items`
 - `400` with message `Discount cannot be greater than subtotal`
 - `400` (Spring default) for missing or invalid fields
 
@@ -1108,21 +1139,117 @@ Response:
 }
 ```
 
-`status` and `createdAt` never change. `updatedAt` is refreshed and `total` is recomputed on every update.
+`status` and `createdAt` never change. `updatedAt` is refreshed and `total` is recomputed on every update. `items` is create-only: sending it to this endpoint returns `400`; use `/api/order-items` to change existing line items.
 
 Errors:
 - `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
 - `403` with message `Access denied` when a `USER` sends another customer's `customerId`
 - `404` with message `Customer not found`
 - `404` with message `Address not found with id: 999`
+- `400` with message `Order items can only be set when creating an order; use /api/order-items`
+- `400` with message `Subtotal is required when the order has no items`
 - `400` with message `Discount cannot be greater than subtotal`
 
 ### DELETE /api/order/{id}
 
 Returns `200 OK` with an empty body. A `USER` can delete only their own orders; `ADMIN` can delete any.
 
+Deleting an order restores the net stock still held by its inventory ledger rows and writes `cancellation` transactions before the order is deleted. Inventory ledger rows are kept; their `orderId` becomes `null` after the order is deleted.
+
 Example: `DELETE /api/order/1`
 
 Error: `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order).
 
 Note: deleting a customer that still has orders is blocked by a database foreign key and fails with a server error. Deleting a referenced address is allowed; the order keeps its shipping field values and its `shippingAddressId` becomes `null`.
+
+---
+
+## Inventory
+
+Every inventory endpoint requires `ADMIN`. The ledger is append-only: there are no update or delete endpoints. Orders with line items write `sale` rows; adding an item through `/api/order-items` writes a `sale` row; reducing or deleting an item writes `returned` rows; deleting an order writes `cancellation` rows; admins record manual `restock`, `adjustment`, and `damage` rows.
+
+Prefer `POST /api/inventory/adjustments` for manual stock changes. `PUT /api/product-variants/{id}` can still set `stockQuantity` directly and does not write a ledger row.
+
+### Inventory transaction response fields
+
+| Field | Type | Example | Notes |
+| --- | --- | --- | --- |
+| id | number | `5` | Generated by the server |
+| variantId | number | `1` | Variant whose stock changed |
+| changeQty | integer | `-2` | Positive = stock in, negative = stock out. Never `0` |
+| reason | string | `"sale"` | `sale`, `returned`, `restock`, `adjustment`, `damage`, or `cancellation` |
+| orderId | number or null | `1` | Order that caused the change, when applicable |
+| createdBy | number | `2` | Customer ID of the authenticated user who caused the change |
+| note | string or null | `"Supplier delivery"` | Free-text detail, max 255 characters |
+| createdAt | string | `"2026-11-25T15:31:00.123456"` | ISO date-time, set by the server |
+
+### POST /api/inventory/adjustments
+
+**ADMIN only.** Change a variant's stock and append a ledger row. Returns `201 Created`.
+
+```json
+{
+  "variantId": 1,
+  "changeQty": 10,
+  "reason": "restock",
+  "note": "Supplier delivery"
+}
+```
+
+Response:
+
+```json
+{
+  "id": 5,
+  "variantId": 1,
+  "changeQty": 10,
+  "reason": "restock",
+  "orderId": null,
+  "createdBy": 1,
+  "note": "Supplier delivery",
+  "createdAt": "2026-11-25T15:31:00.123456"
+}
+```
+
+Rules:
+- `changeQty` cannot be `0`.
+- `sale` cannot be used here; sales are recorded automatically from orders.
+- `restock`, `returned`, and `cancellation` require a positive `changeQty`.
+- `damage` requires a negative `changeQty`.
+- `adjustment` accepts either sign.
+- The resulting `stockQuantity` cannot be negative.
+
+Errors:
+- `400` with message `changeQty must not be zero`
+- `400` with message `Sales are recorded automatically from orders`
+- `400` with message `changeQty must be positive for reason ...` or `changeQty must be negative for reason damage`
+- `404` with message `Product-variants not found with id: 999`
+- `409` with message `Insufficient stock for SKU ...`
+
+### GET /api/inventory
+
+**ADMIN only.** Returns `200 OK` with ledger rows, newest first.
+
+Query parameters:
+
+| Parameter | Type | Default | Example | Notes |
+| --- | --- | --- | --- | --- |
+| variantId | number | not set | `1` | Only rows for this variant |
+| orderId | number | not set | `1` | Only rows for this order |
+
+Both filters can be combined. Examples: `GET /api/inventory`, `GET /api/inventory?variantId=1`, `GET /api/inventory?orderId=1`, `GET /api/inventory?variantId=1&orderId=1`.
+
+```json
+[
+  {
+    "id": 5,
+    "variantId": 1,
+    "changeQty": -2,
+    "reason": "sale",
+    "orderId": 1,
+    "createdBy": 2,
+    "note": null,
+    "createdAt": "2026-11-25T15:31:00.123456"
+  }
+]
+```

@@ -1,11 +1,16 @@
 package com.example.E_commerce;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,9 +25,18 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.example.E_commerce.models.Category;
 import com.example.E_commerce.models.Customer;
+import com.example.E_commerce.models.InventoryReason;
+import com.example.E_commerce.models.InventoryTransaction;
+import com.example.E_commerce.models.Product;
+import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.models.Role;
+import com.example.E_commerce.repository.CategoryRepository;
 import com.example.E_commerce.repository.CustomerRepository;
+import com.example.E_commerce.repository.InventoryTransactionRepository;
+import com.example.E_commerce.repository.ProductRepository;
+import com.example.E_commerce.repository.ProductVariantRepository;
 import com.jayway.jsonpath.JsonPath;
 
 @SpringBootTest
@@ -38,6 +52,18 @@ class SecurityIntegrationTest {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private CategoryRepository categoryRepository;
+
+    @Autowired
+    private ProductRepository productRepository;
+
+    @Autowired
+    private ProductVariantRepository productVariantRepository;
+
+    @Autowired
+    private InventoryTransactionRepository inventoryTransactionRepository;
 
     private Customer user;
     private Customer other;
@@ -199,6 +225,72 @@ class SecurityIntegrationTest {
             .andExpect(status().isNotFound());
     }
 
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void creatingOrderWithItemsDecrementsStockAndWritesInventory() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        MvcResult created = mockMvc.perform(post("/api/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderWithItemsJson(user.getId(), variant.getId(), 3)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.subtotal").value(59.97))
+            .andExpect(jsonPath("$.total").value(54.97))
+            .andReturn();
+
+        Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+
+        ProductVariant updated = productVariantRepository.findById(variant.getId()).orElseThrow();
+        assertThat(updated.getStockQuantity()).isEqualTo(7);
+
+        List<InventoryTransaction> transactions = inventoryTransactionRepository.findByOrderIdOrderByCreatedAtDesc(orderId.longValue());
+        assertThat(transactions).hasSize(1);
+
+        InventoryTransaction transaction = transactions.get(0);
+        assertThat(transaction.getVariantId()).isEqualTo(variant.getId());
+        assertThat(transaction.getChangeQty()).isEqualTo(-3);
+        assertThat(transaction.getReason()).isEqualTo(InventoryReason.sale);
+        assertThat(transaction.getCreatedBy()).isEqualTo(user.getId());
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void creatingOrderWithItemsRejectsInsufficientStock() throws Exception {
+        ProductVariant variant = createVariant(2);
+
+        mockMvc.perform(post("/api/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderWithItemsJson(user.getId(), variant.getId(), 3)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value(containsString("Insufficient stock")));
+
+        ProductVariant unchanged = productVariantRepository.findById(variant.getId()).orElseThrow();
+        assertThat(unchanged.getStockQuantity()).isEqualTo(2);
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void deletingOrderRestoresStock() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        MvcResult created = mockMvc.perform(post("/api/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderWithItemsJson(user.getId(), variant.getId(), 3)))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+
+        ProductVariant afterCreate = productVariantRepository.findById(variant.getId()).orElseThrow();
+        assertThat(afterCreate.getStockQuantity()).isEqualTo(7);
+
+        mockMvc.perform(delete("/api/order/" + orderId))
+            .andExpect(status().isOk());
+
+        ProductVariant afterDelete = productVariantRepository.findById(variant.getId()).orElseThrow();
+        assertThat(afterDelete.getStockQuantity()).isEqualTo(10);
+    }
+
     private Customer createCustomer(String email, Role role){
         Customer customer = new Customer();
         customer.setUserName("Test " + role);
@@ -233,5 +325,44 @@ class SecurityIntegrationTest {
             "\"subtotal\":49.98," +
             "\"discount\":5.00" +
         "}";
+    }
+
+    private String orderWithItemsJson(Long customerId, Long variantId, int quantity){
+        return "{" +
+            "\"customerId\":" + customerId + "," +
+            "\"shippingRecipientName\":\"Recipient\"," +
+            "\"shippingPhone\":\"012345678\"," +
+            "\"shippingAddressLine\":\"Street 1\"," +
+            "\"shippingCity\":\"Phnom Penh\"," +
+            "\"shippingProvince\":\"Phnom Penh\"," +
+            "\"discount\":5.00," +
+            "\"items\":[{\"variantId\":" + variantId + ",\"quantity\":" + quantity + "}]" +
+        "}";
+    }
+
+    private ProductVariant createVariant(int stock){
+        Category category = new Category();
+        category.setName("Clothing");
+        category.setSlug("clothing-" + System.nanoTime());
+        category = categoryRepository.save(category);
+
+        Product product = new Product();
+        product.setCategoryId(category.getId());
+        product.setName("Cotton T-Shirt");
+        product.setDescription("Test product");
+        product.setIsActive(true);
+        product.setCreatedAt(LocalDateTime.now());
+        product = productRepository.save(product);
+
+        ProductVariant variant = new ProductVariant();
+        variant.setProductId(product.getId());
+        variant.setSku("SKU-" + System.nanoTime());
+        variant.setVariantName("Black / Medium");
+        variant.setPrice(new BigDecimal("19.99"));
+        variant.setCost(new BigDecimal("9.50"));
+        variant.setStockQuantity(stock);
+        variant.setIsActive(true);
+        variant.setCreatedAt(LocalDateTime.now());
+        return productVariantRepository.save(variant);
     }
 }
