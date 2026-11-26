@@ -898,7 +898,7 @@ Error: `404` with message `Product-variants not found with id: 999`.
 
 ## Orders
 
-Every order endpoint requires authentication. There is no separate customer and admin endpoint: a `USER` works only with orders and `customerId` values of their own account, while an `ADMIN` can work with any customer's orders. Every order response includes a `customer` summary (`id`, `userName`, `email`) so an `ADMIN` can tell who placed each order.
+Every order endpoint requires authentication. There is no separate customer and admin endpoint: a `USER` works only with orders and `customerId` values of their own account, while an `ADMIN` can work with any customer's orders. Every order response includes a `customer` summary (`id`, `userName`, `email`) so an `ADMIN` can tell who placed each order, and an `items` array with the order's line items so the caller can see which products were bought. Items are ordered by their `id`.
 
 An order can include line items at creation through `items`. When `items` are supplied, the server reads each variant's current `price` and `cost`, creates the order items, computes `subtotal` from those prices, and decrements stock in the same transaction. Each line writes a `sale` row to the inventory ledger. Without `items`, the caller supplies `subtotal` and no stock movement is recorded.
 
@@ -933,6 +933,16 @@ Items added later through `POST /api/order-items` also decrement stock; updating
 | customer.id | number | `1` | Same value as `customerId` |
 | customer.userName | string | `"Reth Chhaiya"` | Account user name |
 | customer.email | string | `"reth@example.com"` | Account email |
+| items | array | see below | Line items of the order. Empty array when the order has no items |
+| items[].id | number | `101` | Order item ID |
+| items[].variantId | number | `1` | ID of the product variant |
+| items[].sku | string | `"NIKE-M-BLK"` | Variant SKU |
+| items[].productName | string | `"Nike T-Shirt"` | Product name |
+| items[].variantName | string | `"Medium / Black"` | Variant name |
+| items[].quantity | integer | `2` | |
+| items[].unitPrice | number | `50.00` | Price snapshot when the item was added |
+| items[].unitCost | number | `30.00` | Cost snapshot when the item was added |
+| items[].subtotal | number | `100.00` | `unitPrice * quantity` |
 | shippingAddressId | number or null | `1` | `null` when no address was referenced, or after the referenced address is deleted |
 | shippingRecipientName | string | `"Reth Chhaiya"` | |
 | shippingPhone | string | `"012345678"` | |
@@ -1005,6 +1015,19 @@ Response:
   "subtotal": 49.98,
   "discount": 5.00,
   "total": 44.98,
+  "items": [
+    {
+      "id": 101,
+      "variantId": 1,
+      "sku": "TSHIRT-BLK-M",
+      "productName": "Cotton T-Shirt",
+      "variantName": "Black / Medium",
+      "quantity": 2,
+      "unitPrice": 24.99,
+      "unitCost": 12.00,
+      "subtotal": 49.98
+    }
+  ],
   "createdAt": "2026-11-24T09:30:00.123456",
   "updatedAt": "2026-11-24T09:30:00.123456"
 }
@@ -1055,6 +1078,19 @@ Examples:
     "subtotal": 49.98,
     "discount": 5.00,
     "total": 44.98,
+    "items": [
+      {
+        "id": 101,
+        "variantId": 1,
+        "sku": "TSHIRT-BLK-M",
+        "productName": "Cotton T-Shirt",
+        "variantName": "Black / Medium",
+        "quantity": 2,
+        "unitPrice": 24.99,
+        "unitCost": 12.00,
+        "subtotal": 49.98
+      }
+    ],
     "createdAt": "2026-11-24T09:30:00.123456",
     "updatedAt": "2026-11-24T09:30:00.123456"
   }
@@ -1086,6 +1122,19 @@ Example: `GET /api/order/1`
   "subtotal": 49.98,
   "discount": 5.00,
   "total": 44.98,
+  "items": [
+    {
+      "id": 101,
+      "variantId": 1,
+      "sku": "TSHIRT-BLK-M",
+      "productName": "Cotton T-Shirt",
+      "variantName": "Black / Medium",
+      "quantity": 2,
+      "unitPrice": 24.99,
+      "unitCost": 12.00,
+      "subtotal": 49.98
+    }
+  ],
   "createdAt": "2026-11-24T09:30:00.123456",
   "updatedAt": "2026-11-24T09:30:00.123456"
 }
@@ -1134,12 +1183,25 @@ Response:
   "subtotal": 59.98,
   "discount": 10.00,
   "total": 49.98,
+  "items": [
+    {
+      "id": 101,
+      "variantId": 1,
+      "sku": "TSHIRT-BLK-M",
+      "productName": "Cotton T-Shirt",
+      "variantName": "Black / Medium",
+      "quantity": 2,
+      "unitPrice": 29.99,
+      "unitCost": 12.00,
+      "subtotal": 59.98
+    }
+  ],
   "createdAt": "2026-11-24T09:30:00.123456",
   "updatedAt": "2026-11-24T11:45:12.654321"
 }
 ```
 
-`status` and `createdAt` never change. `updatedAt` is refreshed and `total` is recomputed on every update. `items` is create-only: sending it to this endpoint returns `400`; use `/api/order-items` to change existing line items.
+`status` and `createdAt` never change. `updatedAt` is refreshed and `total` is recomputed on every update. The response still includes the order's existing `items`. `items` is create-only in the request: sending it to this endpoint returns `400`; use `/api/order-items` to change existing line items.
 
 Errors:
 - `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)

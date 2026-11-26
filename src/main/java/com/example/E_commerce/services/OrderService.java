@@ -5,7 +5,10 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -14,6 +17,7 @@ import org.springframework.stereotype.Service;
 
 import com.example.E_commerce.dto.requests.OrderItemLineRequest;
 import com.example.E_commerce.dto.requests.OrderRequest;
+import com.example.E_commerce.dto.responses.OrderItemSummaryResponse;
 import com.example.E_commerce.dto.responses.OrderResponse;
 import com.example.E_commerce.exception.DuplicateResourceException;
 import com.example.E_commerce.exception.InsufficientStockException;
@@ -26,11 +30,13 @@ import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.Order;
 import com.example.E_commerce.models.OrderItem;
 import com.example.E_commerce.models.OrderStatus;
+import com.example.E_commerce.models.Product;
 import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.repository.AddressRepository;
 import com.example.E_commerce.repository.CustomerRepository;
 import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
+import com.example.E_commerce.repository.ProductRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
 import com.example.E_commerce.security.CurrentUserService;
 
@@ -45,16 +51,18 @@ public class OrderService {
     private final CustomerRepository customerRepository;
     private final AddressRepository addressRepository;
     private final ProductVariantRepository productVariantRepository;
+    private final ProductRepository productRepository;
     private final OrderItemRepository orderItemRepository;
     private final InventoryService inventoryService;
     private final OrderMapper orderMapper;
     private final CurrentUserService currentUserService;
 
-    public OrderService(OrderRepository orderRepository, CustomerRepository customerRepository, AddressRepository addressRepository, ProductVariantRepository productVariantRepository, OrderItemRepository orderItemRepository, InventoryService inventoryService, OrderMapper orderMapper, CurrentUserService currentUserService){
+    public OrderService(OrderRepository orderRepository, CustomerRepository customerRepository, AddressRepository addressRepository, ProductVariantRepository productVariantRepository, ProductRepository productRepository, OrderItemRepository orderItemRepository, InventoryService inventoryService, OrderMapper orderMapper, CurrentUserService currentUserService){
         this.orderRepository = orderRepository;
         this.customerRepository = customerRepository;
         this.addressRepository = addressRepository;
         this.productVariantRepository = productVariantRepository;
+        this.productRepository = productRepository;
         this.orderItemRepository = orderItemRepository;
         this.inventoryService = inventoryService;
         this.orderMapper = orderMapper;
@@ -94,7 +102,7 @@ public class OrderService {
             inventoryService.recordSale(line.variant(), line.quantity(), saved.getId(), current.getId(), null);
         }
 
-        return orderMapper.toResponse(saved);
+        return orderMapper.toResponse(saved, loadItemSummaries(List.of(saved)).getOrDefault(saved.getId(), List.of()));
     }
 
     public List<OrderResponse> getAll(Long customerId){
@@ -105,11 +113,17 @@ public class OrderService {
             ? orderRepository.findAll()
             : orderRepository.findByCustomer_Id(filterCustomerId);
 
-        return orders.stream().map(orderMapper::toResponse).collect(Collectors.toList());
+        Map<Long, List<OrderItemSummaryResponse>> itemsByOrder = loadItemSummaries(orders);
+
+        return orders.stream()
+                     .map(order -> orderMapper.toResponse(order, itemsByOrder.getOrDefault(order.getId(), List.of())))
+                     .collect(Collectors.toList());
     }
 
     public OrderResponse getById(Long id){
-        return orderMapper.toResponse(getAccessibleEntity(id));
+        Order order = getAccessibleEntity(id);
+
+        return orderMapper.toResponse(order, loadItemSummaries(List.of(order)).getOrDefault(id, List.of()));
     }
 
     @Transactional
@@ -132,7 +146,7 @@ public class OrderService {
 
         Order saved = orderRepository.save(order);
 
-        return orderMapper.toResponse(saved);
+        return orderMapper.toResponse(saved, loadItemSummaries(List.of(saved)).getOrDefault(saved.getId(), List.of()));
     }
 
     @Transactional
@@ -143,6 +157,58 @@ public class OrderService {
         inventoryService.closeOrder(order.getId(), current.getId(), "Order " + order.getId() + " deleted");
 
         orderRepository.delete(order);
+    }
+
+    private Map<Long, List<OrderItemSummaryResponse>> loadItemSummaries(List<Order> orders){
+        List<Long> orderIds = orders.stream()
+                                    .map(Order::getId)
+                                    .filter(Objects::nonNull)
+                                    .toList();
+
+        if(orderIds.isEmpty()){
+            return Map.of();
+        }
+
+        List<OrderItem> items = orderItemRepository.findByOrderIdIn(orderIds);
+
+        if(items.isEmpty()){
+            return Map.of();
+        }
+
+        // use set to check the duplicate items if it has delete it
+        Set<Long> variantIds = items.stream().map(OrderItem::getVariantId).collect(Collectors.toSet());
+        Map<Long, ProductVariant> variants = productVariantRepository.findAllById(variantIds).stream()
+            .collect(Collectors.toMap(ProductVariant::getId, variant -> variant));
+
+        Set<Long> productIds = variants.values().stream().map(ProductVariant::getProductId).collect(Collectors.toSet());
+        Map<Long, Product> products = productIds.isEmpty()
+            ? Map.of()
+            : productRepository.findAllById(productIds).stream()
+                .collect(Collectors.toMap(Product::getId, product -> product));
+
+        return items.stream()
+                    .sorted(Comparator.comparing(OrderItem::getId))
+                    .collect(Collectors.groupingBy(
+                        OrderItem::getOrderId,
+                        LinkedHashMap::new,
+                        Collectors.mapping(item -> toItemSummary(item, variants.get(item.getVariantId()), products), Collectors.toList())
+                    ));
+    }
+
+    private OrderItemSummaryResponse toItemSummary(OrderItem item, ProductVariant variant, Map<Long, Product> products){
+        Product product = variant == null ? null : products.get(variant.getProductId());
+
+        return new OrderItemSummaryResponse(
+            item.getId(),
+            item.getVariantId(),
+            variant == null ? null : variant.getSku(),
+            product == null ? null : product.getName(),
+            variant == null ? null : variant.getVariantName(),
+            item.getQuantity(),
+            item.getUnitPrice(),
+            item.getUnitCost(),
+            item.getUnitPrice().multiply(BigDecimal.valueOf(item.getQuantity()))
+        );
     }
 
     private void copyRequest(Order order, OrderRequest request){

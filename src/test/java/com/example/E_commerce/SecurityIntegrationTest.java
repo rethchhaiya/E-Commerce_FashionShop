@@ -240,6 +240,17 @@ class SecurityIntegrationTest {
 
         Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
 
+        mockMvc.perform(get("/api/order/" + orderId))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[0].variantId").value(variant.getId()))
+            .andExpect(jsonPath("$.items[0].sku").value(variant.getSku()))
+            .andExpect(jsonPath("$.items[0].productName").value("Cotton T-Shirt"))
+            .andExpect(jsonPath("$.items[0].variantName").value("Black / Medium"))
+            .andExpect(jsonPath("$.items[0].quantity").value(3))
+            .andExpect(jsonPath("$.items[0].unitPrice").value(19.99))
+            .andExpect(jsonPath("$.items[0].unitCost").value(9.50))
+            .andExpect(jsonPath("$.items[0].subtotal").value(59.97));
+
         ProductVariant updated = productVariantRepository.findById(variant.getId()).orElseThrow();
         assertThat(updated.getStockQuantity()).isEqualTo(7);
 

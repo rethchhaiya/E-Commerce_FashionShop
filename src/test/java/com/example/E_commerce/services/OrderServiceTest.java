@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.example.E_commerce.dto.requests.OrderItemLineRequest;
 import com.example.E_commerce.dto.requests.OrderRequest;
+import com.example.E_commerce.dto.responses.OrderItemSummaryResponse;
 import com.example.E_commerce.dto.responses.OrderResponse;
 import com.example.E_commerce.exception.DuplicateResourceException;
 import com.example.E_commerce.exception.InsufficientStockException;
@@ -31,12 +33,14 @@ import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.Order;
 import com.example.E_commerce.models.OrderItem;
 import com.example.E_commerce.models.OrderStatus;
+import com.example.E_commerce.models.Product;
 import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.models.Role;
 import com.example.E_commerce.repository.AddressRepository;
 import com.example.E_commerce.repository.CustomerRepository;
 import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
+import com.example.E_commerce.repository.ProductRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
 import com.example.E_commerce.security.CurrentUserService;
 
@@ -56,6 +60,9 @@ class OrderServiceTest {
     private ProductVariantRepository productVariantRepository;
 
     @Mock
+    private ProductRepository productRepository;
+
+    @Mock
     private OrderItemRepository orderItemRepository;
 
     @Mock
@@ -70,7 +77,7 @@ class OrderServiceTest {
 
     @BeforeEach
     void setUp(){
-        orderService = new OrderService(orderRepository, customerRepository, addressRepository, productVariantRepository, orderItemRepository, inventoryService, orderMapper, currentUserService);
+        orderService = new OrderService(orderRepository, customerRepository, addressRepository, productVariantRepository, productRepository, orderItemRepository, inventoryService, orderMapper, currentUserService);
     }
 
     @Test
@@ -146,6 +153,41 @@ class OrderServiceTest {
         assertThat(response.getCustomer()).isNotNull();
         assertThat(response.getCustomer().getId()).isEqualTo(1L);
         assertThat(response.getCustomer().getEmail()).isEqualTo("reth@example.com");
+    }
+
+    @Test
+    void getByIdIncludesOrderItemsWithProductDetails(){
+        Customer admin = customer(9L, "Administrator", "admin@example.com", Role.ADMIN);
+        Customer owner = customer(1L, "Reth Chhaiya", "reth@example.com", Role.USER);
+        ProductVariant variant = variant(5L, "NIKE-M-BLK", "50.00", "30.00", 10);
+        variant.setProductId(3L);
+        variant.setVariantName("Medium / Black");
+
+        Product product = new Product();
+        product.setId(3L);
+        product.setName("Nike T-Shirt");
+
+        when(orderRepository.findById(10L)).thenReturn(Optional.of(order(10L, owner)));
+        when(currentUserService.getCurrentCustomer()).thenReturn(admin);
+        when(currentUserService.isAdmin(admin)).thenReturn(true);
+        when(orderItemRepository.findByOrderIdIn(List.of(10L)))
+            .thenReturn(List.of(orderItem(101L, 10L, 5L, 2)));
+        when(productVariantRepository.findAllById(Set.of(5L))).thenReturn(List.of(variant));
+        when(productRepository.findAllById(Set.of(3L))).thenReturn(List.of(product));
+
+        OrderResponse response = orderService.getById(10L);
+
+        assertThat(response.getItems()).hasSize(1);
+        OrderItemSummaryResponse item = response.getItems().get(0);
+        assertThat(item.getId()).isEqualTo(101L);
+        assertThat(item.getVariantId()).isEqualTo(5L);
+        assertThat(item.getSku()).isEqualTo("NIKE-M-BLK");
+        assertThat(item.getProductName()).isEqualTo("Nike T-Shirt");
+        assertThat(item.getVariantName()).isEqualTo("Medium / Black");
+        assertThat(item.getQuantity()).isEqualTo(2);
+        assertThat(item.getUnitPrice()).isEqualByComparingTo("50.00");
+        assertThat(item.getUnitCost()).isEqualByComparingTo("30.00");
+        assertThat(item.getSubtotal()).isEqualByComparingTo("100.00");
     }
 
     @Test
@@ -268,6 +310,17 @@ class OrderServiceTest {
         order.setDiscount(new BigDecimal("5.00"));
         order.setTotal(new BigDecimal("44.98"));
         return order;
+    }
+
+    private OrderItem orderItem(Long id, Long orderId, Long variantId, int quantity){
+        OrderItem item = new OrderItem();
+        item.setId(id);
+        item.setOrderId(orderId);
+        item.setVariantId(variantId);
+        item.setQuantity(quantity);
+        item.setUnitPrice(new BigDecimal("50.00"));
+        item.setUnitCost(new BigDecimal("30.00"));
+        return item;
     }
 
     private OrderRequest request(Long customerId){
