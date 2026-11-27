@@ -56,8 +56,9 @@ public class OrderService {
     private final InventoryService inventoryService;
     private final OrderMapper orderMapper;
     private final CurrentUserService currentUserService;
+    private final OrderTotalsService orderTotalsService;
 
-    public OrderService(OrderRepository orderRepository, CustomerRepository customerRepository, AddressRepository addressRepository, ProductVariantRepository productVariantRepository, ProductRepository productRepository, OrderItemRepository orderItemRepository, InventoryService inventoryService, OrderMapper orderMapper, CurrentUserService currentUserService){
+    public OrderService(OrderRepository orderRepository, CustomerRepository customerRepository, AddressRepository addressRepository, ProductVariantRepository productVariantRepository, ProductRepository productRepository, OrderItemRepository orderItemRepository, InventoryService inventoryService, OrderMapper orderMapper, CurrentUserService currentUserService, OrderTotalsService orderTotalsService){
         this.orderRepository = orderRepository;
         this.customerRepository = customerRepository;
         this.addressRepository = addressRepository;
@@ -67,6 +68,7 @@ public class OrderService {
         this.inventoryService = inventoryService;
         this.orderMapper = orderMapper;
         this.currentUserService = currentUserService;
+        this.orderTotalsService = orderTotalsService;
     }
 
     @Transactional
@@ -76,15 +78,24 @@ public class OrderService {
         Customer customer = getCustomer(request.getCustomerId());
         validateShippingAddress(request.getCustomerId(), request.getShippingAddressId());
 
+        if(request.getItems() == null || request.getItems().isEmpty()){
+            throw new InvalidOrderRequestException("Order must contain at least one item");
+        }
+
         List<OrderLine> lines = prepareLines(request.getItems());
-        BigDecimal subtotal = lines.isEmpty() ? requireSubtotal(request.getSubtotal()) : calculateSubtotal(lines);
+        BigDecimal subtotal = calculateSubtotal(lines);
+        BigDecimal discount = request.getDiscount() == null ? BigDecimal.ZERO : request.getDiscount();
+
+        if(discount.compareTo(subtotal) > 0){
+            throw new InvalidDiscountException("Discount cannot be greater than subtotal");
+        }
 
         Order order = new Order();
         order.setCustomer(customer);
         copyRequest(order, request);
         order.setSubtotal(subtotal);
         order.setStatus(OrderStatus.pending);
-        order.setTotal(calculateTotal(subtotal, request.getDiscount()));
+        order.setTotal(subtotal.subtract(discount));
         order.setCreatedAt(LocalDateTime.now());
         order.setUpdatedAt(LocalDateTime.now());
 
@@ -101,6 +112,8 @@ public class OrderService {
 
             inventoryService.recordSale(line.variant(), line.quantity(), saved.getId(), current.getId(), null);
         }
+
+        orderTotalsService.recalculate(saved.getId());
 
         return orderMapper.toResponse(saved, loadItemSummaries(List.of(saved)).getOrDefault(saved.getId(), List.of()));
     }
@@ -140,13 +153,10 @@ public class OrderService {
 
         order.setCustomer(customer);
         copyRequest(order, request);
-        order.setSubtotal(requireSubtotal(request.getSubtotal()));
-        order.setTotal(calculateTotal(request.getSubtotal(), request.getDiscount()));
-        order.setUpdatedAt(LocalDateTime.now());
 
-        Order saved = orderRepository.save(order);
+        orderTotalsService.recalculate(order);
 
-        return orderMapper.toResponse(saved, loadItemSummaries(List.of(saved)).getOrDefault(saved.getId(), List.of()));
+        return orderMapper.toResponse(order, loadItemSummaries(List.of(order)).getOrDefault(order.getId(), List.of()));
     }
 
     @Transactional
@@ -218,18 +228,7 @@ public class OrderService {
         order.setShippingAddressLine(request.getShippingAddressLine());
         order.setShippingCity(request.getShippingCity());
         order.setShippingProvince(request.getShippingProvince());
-        order.setSubtotal(request.getSubtotal());
         order.setDiscount(request.getDiscount() == null ? BigDecimal.ZERO : request.getDiscount());
-    }
-
-    private BigDecimal calculateTotal(BigDecimal subtotal, BigDecimal discount){
-        BigDecimal effectiveDiscount = discount == null ? BigDecimal.ZERO : discount;
-
-        if(effectiveDiscount.compareTo(subtotal) > 0){
-            throw new InvalidDiscountException("Discount cannot be greater than subtotal");
-        }
-
-        return subtotal.subtract(effectiveDiscount);
     }
 
     private void validateShippingAddress(Long customerId, Long shippingAddressId){
@@ -270,14 +269,6 @@ public class OrderService {
     private Order getEntity(Long id){
         return orderRepository.findById(id)
                                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + id));
-    }
-
-    private BigDecimal requireSubtotal(BigDecimal subtotal){
-        if(subtotal == null){
-            throw new InvalidOrderRequestException("Subtotal is required when the order has no items");
-        }
-
-        return subtotal;
     }
 
     private List<OrderLine> prepareLines(List<OrderItemLineRequest> items){

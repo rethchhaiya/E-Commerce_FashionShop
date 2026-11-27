@@ -71,13 +71,16 @@ class OrderServiceTest {
     @Mock
     private CurrentUserService currentUserService;
 
+    @Mock
+    private OrderTotalsService orderTotalsService;
+
     private final OrderMapper orderMapper = new OrderMapper();
 
     private OrderService orderService;
 
     @BeforeEach
     void setUp(){
-        orderService = new OrderService(orderRepository, customerRepository, addressRepository, productVariantRepository, productRepository, orderItemRepository, inventoryService, orderMapper, currentUserService);
+        orderService = new OrderService(orderRepository, customerRepository, addressRepository, productVariantRepository, productRepository, orderItemRepository, inventoryService, orderMapper, currentUserService, orderTotalsService);
     }
 
     @Test
@@ -86,6 +89,7 @@ class OrderServiceTest {
         when(currentUserService.getCurrentCustomer()).thenReturn(user);
         when(currentUserService.isAdmin(user)).thenReturn(false);
         when(customerRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(productVariantRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(variant(5L, "TSHIRT-BLK-M", "19.99", "9.50", 10)));
         when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> {
             Order order = invocation.getArgument(0);
             order.setId(10L);
@@ -100,7 +104,8 @@ class OrderServiceTest {
         assertThat(response.getCustomer().getId()).isEqualTo(1L);
         assertThat(response.getCustomer().getUserName()).isEqualTo("Reth Chhaiya");
         assertThat(response.getCustomer().getEmail()).isEqualTo("reth@example.com");
-        assertThat(response.getTotal()).isEqualByComparingTo("44.98");
+        assertThat(response.getTotal()).isEqualByComparingTo("14.99");
+        verify(orderTotalsService).recalculate(10L);
     }
 
     @Test
@@ -199,13 +204,16 @@ class OrderServiceTest {
         when(currentUserService.getCurrentCustomer()).thenReturn(admin);
         when(currentUserService.isAdmin(admin)).thenReturn(true);
         when(customerRepository.findById(2L)).thenReturn(Optional.of(newOwner));
-        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        OrderResponse response = orderService.update(10L, request(2L));
+        OrderRequest request = request(2L);
+        request.setItems(null);
+
+        OrderResponse response = orderService.update(10L, request);
 
         assertThat(response.getCustomerId()).isEqualTo(2L);
         assertThat(response.getCustomer().getId()).isEqualTo(2L);
         assertThat(response.getCustomer().getEmail()).isEqualTo("other@example.com");
+        verify(orderTotalsService).recalculate(any(Order.class));
     }
 
     @Test
@@ -224,7 +232,6 @@ class OrderServiceTest {
         });
 
         OrderRequest request = request(1L);
-        request.setSubtotal(null);
         request.setItems(List.of(item(5L, 2)));
 
         OrderResponse response = orderService.create(request);
@@ -241,6 +248,7 @@ class OrderServiceTest {
         assertThat(itemCaptor.getValue().getUnitCost()).isEqualByComparingTo("9.50");
 
         verify(inventoryService).recordSale(variant, 2, 10L, 1L, null);
+        verify(orderTotalsService).recalculate(10L);
     }
 
     @Test
@@ -254,7 +262,6 @@ class OrderServiceTest {
         when(productVariantRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(variant));
 
         OrderRequest request = request(1L);
-        request.setSubtotal(null);
         request.setItems(List.of(item(5L, 2)));
 
         assertThatThrownBy(() -> orderService.create(request))
@@ -276,7 +283,6 @@ class OrderServiceTest {
         when(productVariantRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(variant));
 
         OrderRequest request = request(1L);
-        request.setSubtotal(null);
         request.setItems(List.of(item(5L, 1), item(5L, 1)));
 
         assertThatThrownBy(() -> orderService.create(request))
@@ -331,8 +337,8 @@ class OrderServiceTest {
         request.setShippingAddressLine("Street 1");
         request.setShippingCity("Phnom Penh");
         request.setShippingProvince("Phnom Penh");
-        request.setSubtotal(new BigDecimal("49.98"));
         request.setDiscount(new BigDecimal("5.00"));
+        request.setItems(List.of(item(5L, 1)));
         return request;
     }
 

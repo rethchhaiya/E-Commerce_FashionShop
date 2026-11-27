@@ -15,6 +15,7 @@ import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.InventoryReason;
 import com.example.E_commerce.models.Order;
 import com.example.E_commerce.models.OrderItem;
+import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
@@ -29,20 +30,22 @@ public class OrderItemService {
     private final InventoryService inventoryService;
     private final OrderItemMapper orderItemMapper;
     private final CurrentUserService currentUserService;
+    private final OrderTotalsService orderTotalsService;
 
-    public OrderItemService(OrderItemRepository orderItemRepository, OrderRepository orderRepository, ProductVariantRepository productVariantRepository, InventoryService inventoryService, OrderItemMapper orderItemMapper, CurrentUserService currentUserService){
+    public OrderItemService(OrderItemRepository orderItemRepository, OrderRepository orderRepository, ProductVariantRepository productVariantRepository, InventoryService inventoryService, OrderItemMapper orderItemMapper, CurrentUserService currentUserService, OrderTotalsService orderTotalsService){
         this.orderItemRepository = orderItemRepository;
         this.orderRepository = orderRepository;
         this.productVariantRepository = productVariantRepository;
         this.inventoryService = inventoryService;
         this.orderItemMapper = orderItemMapper;
         this.currentUserService = currentUserService;
+        this.orderTotalsService = orderTotalsService;
     }
 
     @Transactional
     public OrderItemResponse create(OrderItemRequest request){
         getAccessibleOrder(request.getOrderId());
-        validateVariant(request.getVariantId());
+        ProductVariant variant = getVariant(request.getVariantId());
 
         if(orderItemRepository.existsByOrderIdAndVariantId(request.getOrderId(), request.getVariantId())){
             throw new DuplicateResourceException("This variant is already in the order");
@@ -52,10 +55,14 @@ public class OrderItemService {
 
         OrderItem item = new OrderItem();
         copyRequest(item, request);
+        item.setUnitPrice(variant.getPrice());
+        item.setUnitCost(variant.getCost());
 
         OrderItem saved = orderItemRepository.save(item);
 
         inventoryService.recordSale(request.getVariantId(), request.getQuantity(), request.getOrderId(), current.getId(), null);
+
+        orderTotalsService.recalculate(request.getOrderId());
 
         return orderItemMapper.toResponse(saved);
     }
@@ -93,7 +100,8 @@ public class OrderItemService {
     public OrderItemResponse update(Long id, OrderItemRequest request){
         OrderItem item = getAccessibleItem(id);
         getAccessibleOrder(request.getOrderId());
-        validateVariant(request.getVariantId());
+        ProductVariant variant = getVariant(request.getVariantId());
+        boolean variantChanged = !item.getVariantId().equals(request.getVariantId());
 
         boolean moved = !item.getOrderId().equals(request.getOrderId())
                         || !item.getVariantId().equals(request.getVariantId());
@@ -110,10 +118,21 @@ public class OrderItemService {
 
         copyRequest(item, request);
 
+        if(variantChanged){
+            item.setUnitPrice(variant.getPrice());
+            item.setUnitCost(variant.getCost());
+        }
+
         OrderItem saved = orderItemRepository.save(item);
 
         applyStockChanges(previousOrderId, previousVariantId, previousQuantity,
                           request.getOrderId(), request.getVariantId(), request.getQuantity(), current.getId());
+
+        orderTotalsService.recalculate(previousOrderId);
+
+        if(!previousOrderId.equals(request.getOrderId())){
+            orderTotalsService.recalculate(request.getOrderId());
+        }
 
         return orderItemMapper.toResponse(saved);
     }
@@ -122,10 +141,13 @@ public class OrderItemService {
     public void delete(Long id){
         OrderItem item = getAccessibleItem(id);
         Customer current = currentUserService.getCurrentCustomer();
+        Long orderId = item.getOrderId();
 
-        inventoryService.recordReturn(item.getVariantId(), item.getQuantity(), item.getOrderId(), current.getId(), InventoryReason.returned, "Order item deleted");
+        inventoryService.recordReturn(item.getVariantId(), item.getQuantity(), orderId, current.getId(), InventoryReason.returned, "Order item deleted");
 
         orderItemRepository.delete(item);
+
+        orderTotalsService.recalculate(orderId);
     }
 
     private void applyStockChanges(Long previousOrderId, Long previousVariantId, Integer previousQuantity,
@@ -149,14 +171,11 @@ public class OrderItemService {
         item.setOrderId(request.getOrderId());
         item.setVariantId(request.getVariantId());
         item.setQuantity(request.getQuantity());
-        item.setUnitPrice(request.getUnitPrice());
-        item.setUnitCost(request.getUnitCost());
     }
 
-    private void validateVariant(Long variantId){
-        if(!productVariantRepository.existsById(variantId)){
-            throw new ResourceNotFoundException("Product-variants not found with id: " + variantId);
-        }
+    private ProductVariant getVariant(Long variantId){
+        return productVariantRepository.findById(variantId)
+                                       .orElseThrow(() -> new ResourceNotFoundException("Product-variants not found with id: " + variantId));
     }
 
     private Order getAccessibleOrder(Long orderId){

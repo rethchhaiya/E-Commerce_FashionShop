@@ -326,16 +326,8 @@ class SecurityIntegrationTest {
     }
 
     private String orderJson(Long customerId){
-        return "{" +
-            "\"customerId\":" + customerId + "," +
-            "\"shippingRecipientName\":\"Recipient\"," +
-            "\"shippingPhone\":\"012345678\"," +
-            "\"shippingAddressLine\":\"Street 1\"," +
-            "\"shippingCity\":\"Phnom Penh\"," +
-            "\"shippingProvince\":\"Phnom Penh\"," +
-            "\"subtotal\":49.98," +
-            "\"discount\":5.00" +
-        "}";
+        ProductVariant variant = createVariant(10);
+        return orderWithItemsJson(customerId, variant.getId(), 1);
     }
 
     private String orderWithItemsJson(Long customerId, Long variantId, int quantity){

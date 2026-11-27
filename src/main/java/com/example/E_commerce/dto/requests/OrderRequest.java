@@ -43,10 +43,6 @@ public class OrderRequest {
 
     @DecimalMin(value = "0.00")
     @Digits(integer = 10, fraction = 2)
-    private BigDecimal subtotal;
-
-    @DecimalMin(value = "0.00")
-    @Digits(integer = 10, fraction = 2)
     private BigDecimal discount;
 
     private List<@Valid OrderItemLineRequest> items;
