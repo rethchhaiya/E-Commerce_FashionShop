@@ -1,0 +1,26 @@
+package com.example.E_commerce.repository;
+
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.data.jpa.repository.EntityGraph;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import com.example.E_commerce.models.Payment;
+
+public interface PaymentRepository extends JpaRepository<Payment, Long>{
+
+    @Override
+    @EntityGraph(attributePaths = "order")
+    List<Payment> findAll();
+
+    @EntityGraph(attributePaths = "order")
+    List<Payment> findByOrder_Id(Long orderId);
+
+    @EntityGraph(attributePaths = "order")
+    List<Payment> findByOrder_IdIn(List<Long> orderIds);
+
+    @Override
+    @EntityGraph(attributePaths = "order")
+    Optional<Payment> findById(Long id);
+}

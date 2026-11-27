@@ -1,0 +1,186 @@
+package com.example.E_commerce.services;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.example.E_commerce.dto.requests.PaymentRequest;
+import com.example.E_commerce.dto.requests.PaymentStatusRequest;
+import com.example.E_commerce.dto.responses.PaymentResponse;
+import com.example.E_commerce.exception.InvalidPaymentStatusException;
+import com.example.E_commerce.exception.ResourceNotFoundException;
+import com.example.E_commerce.mappers.PaymentMapper;
+import com.example.E_commerce.models.Customer;
+import com.example.E_commerce.models.Order;
+import com.example.E_commerce.models.OrderStatus;
+import com.example.E_commerce.models.Payment;
+import com.example.E_commerce.models.PaymentStatus;
+import com.example.E_commerce.repository.OrderRepository;
+import com.example.E_commerce.repository.PaymentRepository;
+import com.example.E_commerce.security.CurrentUserService;
+
+@Service
+public class PaymentService {
+
+    private final PaymentRepository paymentRepository;
+    private final OrderRepository orderRepository;
+    private final PaymentMapper paymentMapper;
+    private final CurrentUserService currentUserService;
+
+    public PaymentService(PaymentRepository paymentRepository, OrderRepository orderRepository, PaymentMapper paymentMapper, CurrentUserService currentUserService){
+        this.paymentRepository = paymentRepository;
+        this.orderRepository = orderRepository;
+        this.paymentMapper = paymentMapper;
+        this.currentUserService = currentUserService;
+    }
+
+    @Transactional
+    public PaymentResponse create(PaymentRequest request){
+        Order order = getAccessibleOrder(request.getOrderId());
+
+        Payment payment = new Payment();
+        payment.setOrder(order);
+        copyRequest(payment, request);
+        payment.setPaidAt(LocalDateTime.now());
+        payment.setStatus(PaymentStatus.pending);
+
+        Payment saved = paymentRepository.save(payment);
+
+        return paymentMapper.toResponse(saved);
+    }
+
+    public List<PaymentResponse> getAll(Long orderId){
+        Customer current = currentUserService.getCurrentCustomer();
+
+        if(orderId != null){
+            getAccessibleOrder(orderId);
+            return paymentRepository.findByOrder_Id(orderId).stream()
+                                    .map(paymentMapper::toResponse).collect(Collectors.toList());
+        }
+
+        if(currentUserService.isAdmin(current)){
+            return paymentRepository.findAll().stream()
+                                    .map(paymentMapper::toResponse).collect(Collectors.toList());
+        }
+
+        List<Long> orderIds = orderRepository.findByCustomer_Id(current.getId()).stream()
+                                            .map(Order::getId).collect(Collectors.toList());
+
+        if(orderIds.isEmpty()){
+            return List.of();
+        }
+
+        return paymentRepository.findByOrder_IdIn(orderIds).stream()
+                                 .map(paymentMapper::toResponse).collect(Collectors.toList());
+    }
+
+    public PaymentResponse getById(Long id){
+        return paymentMapper.toResponse(getAccessiblePayment(id));
+    }
+
+    @Transactional
+    public PaymentResponse update(Long id, PaymentRequest request){
+        Payment payment = getAccessiblePayment(id);
+        Order order = getAccessibleOrder(request.getOrderId());
+
+        payment.setOrder(order);
+        copyRequest(payment, request);
+
+        Payment saved = paymentRepository.save(payment);
+
+        return paymentMapper.toResponse(saved);
+    }
+
+    @Transactional
+    public void delete(Long id){
+        paymentRepository.delete(getAccessiblePayment(id));
+    }
+
+    @Transactional
+    public PaymentResponse updateStatus(Long id, PaymentStatusRequest request){
+        Payment payment = getAccessiblePayment(id);
+        PaymentStatus current = payment.getStatus();
+        PaymentStatus next = request.getStatus();
+
+        if(!isValidTransition(current, next)){
+            throw new InvalidPaymentStatusException("Cannot change payment status from " + current + " to " + next);
+        }
+
+        if(next == PaymentStatus.paid && current != PaymentStatus.paid){
+            payment.setPaidAt(LocalDateTime.now());
+        }
+
+        payment.setStatus(next);
+
+        if(request.getTransectionRef() != null){
+            payment.setTransectionRef(request.getTransectionRef());
+        }
+
+        syncOrderStatus(payment.getOrder(), next);
+
+        Payment saved = paymentRepository.save(payment);
+
+        return paymentMapper.toResponse(saved);
+    }
+
+    private void syncOrderStatus(Order order, PaymentStatus status){
+        OrderStatus current = order.getStatus();
+
+        OrderStatus next = switch(status){
+            case paid -> current == OrderStatus.pending || current == OrderStatus.cancelled ? OrderStatus.paid : null;
+            case failed -> current == OrderStatus.pending ? OrderStatus.cancelled : null;
+            case refunded -> current == OrderStatus.paid || current == OrderStatus.shipped || current == OrderStatus.delivered ? OrderStatus.refunded : null;
+            case pending -> null;
+        };
+
+        if(next != null){
+            order.setStatus(next);
+            order.setUpdatedAt(LocalDateTime.now());
+            orderRepository.save(order);
+        }
+    }
+
+    private boolean isValidTransition(PaymentStatus current, PaymentStatus next){
+        if(current == next){
+            return true;
+        }
+
+        return switch(current){
+            case pending -> next == PaymentStatus.paid || next == PaymentStatus.failed;
+            case failed -> next == PaymentStatus.paid;
+            case paid -> next == PaymentStatus.refunded;
+            case refunded -> false;
+        };
+    }
+
+    private void copyRequest(Payment payment, PaymentRequest request){
+        payment.setMethod(request.getMethod());
+        payment.setAmount(request.getAmount());
+        payment.setTransectionRef(request.getTransectionRef());
+    }
+
+    private Order getAccessibleOrder(Long orderId){
+        Order order = orderRepository.findById(orderId)
+                                     .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+
+        Customer current = currentUserService.getCurrentCustomer();
+
+        if(!currentUserService.isAdmin(current) && !current.getId().equals(order.getCustomer().getId())){
+            throw new ResourceNotFoundException("Order not found with id: " + orderId);
+        }
+
+        return order;
+    }
+
+    private Payment getAccessiblePayment(Long id){
+        Payment payment = paymentRepository.findById(id)
+                                           .orElseThrow(() -> new ResourceNotFoundException("Payment not found with id: " + id));
+
+        getAccessibleOrder(payment.getOrder().getId());
+
+        return payment;
+    }
+}
