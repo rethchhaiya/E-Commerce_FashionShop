@@ -98,6 +98,7 @@ public class OrderService {
         order.setTotal(subtotal.subtract(discount));
         order.setCreatedAt(LocalDateTime.now());
         order.setUpdatedAt(LocalDateTime.now());
+        order.setStockApplied(false);
 
         Order saved = orderRepository.save(order);
 
@@ -109,8 +110,6 @@ public class OrderService {
             item.setUnitPrice(line.variant().getPrice());
             item.setUnitCost(line.variant().getCost());
             orderItemRepository.save(item);
-
-            inventoryService.recordSale(line.variant(), line.quantity(), saved.getId(), current.getId(), null);
         }
 
         orderTotalsService.recalculate(saved.getId());

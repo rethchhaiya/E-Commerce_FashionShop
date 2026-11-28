@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.example.E_commerce.dto.requests.OrderItemRequest;
 import com.example.E_commerce.dto.responses.OrderItemResponse;
 import com.example.E_commerce.exception.DuplicateResourceException;
+import com.example.E_commerce.exception.InsufficientStockException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
 import com.example.E_commerce.mappers.OrderItemMapper;
 import com.example.E_commerce.models.Customer;
@@ -44,8 +45,9 @@ public class OrderItemService {
 
     @Transactional
     public OrderItemResponse create(OrderItemRequest request){
-        getAccessibleOrder(request.getOrderId());
+        Order order = getAccessibleOrder(request.getOrderId());
         ProductVariant variant = getVariant(request.getVariantId());
+        validateStock(variant, request.getQuantity());
 
         if(orderItemRepository.existsByOrderIdAndVariantId(request.getOrderId(), request.getVariantId())){
             throw new DuplicateResourceException("This variant is already in the order");
@@ -60,7 +62,9 @@ public class OrderItemService {
 
         OrderItem saved = orderItemRepository.save(item);
 
-        inventoryService.recordSale(request.getVariantId(), request.getQuantity(), request.getOrderId(), current.getId(), null);
+        if(order.isStockApplied()){
+            inventoryService.recordSale(request.getVariantId(), request.getQuantity(), request.getOrderId(), current.getId(), null);
+        }
 
         orderTotalsService.recalculate(request.getOrderId());
 
@@ -99,7 +103,8 @@ public class OrderItemService {
     @Transactional
     public OrderItemResponse update(Long id, OrderItemRequest request){
         OrderItem item = getAccessibleItem(id);
-        getAccessibleOrder(request.getOrderId());
+        Order previousOrder = getAccessibleOrder(item.getOrderId());
+        Order newOrder = getAccessibleOrder(request.getOrderId());
         ProductVariant variant = getVariant(request.getVariantId());
         boolean variantChanged = !item.getVariantId().equals(request.getVariantId());
 
@@ -114,6 +119,10 @@ public class OrderItemService {
         Long previousVariantId = item.getVariantId();
         Integer previousQuantity = item.getQuantity();
 
+        if(variantChanged || request.getQuantity() > previousQuantity){
+            validateStock(variant, request.getQuantity());
+        }
+
         Customer current = currentUserService.getCurrentCustomer();
 
         copyRequest(item, request);
@@ -125,8 +134,8 @@ public class OrderItemService {
 
         OrderItem saved = orderItemRepository.save(item);
 
-        applyStockChanges(previousOrderId, previousVariantId, previousQuantity,
-                          request.getOrderId(), request.getVariantId(), request.getQuantity(), current.getId());
+        applyStockChanges(previousOrder, previousVariantId, previousQuantity,
+                          newOrder, request.getVariantId(), request.getQuantity(), current.getId());
 
         orderTotalsService.recalculate(previousOrderId);
 
@@ -140,30 +149,53 @@ public class OrderItemService {
     @Transactional
     public void delete(Long id){
         OrderItem item = getAccessibleItem(id);
+        Order order = getAccessibleOrder(item.getOrderId());
         Customer current = currentUserService.getCurrentCustomer();
         Long orderId = item.getOrderId();
 
-        inventoryService.recordReturn(item.getVariantId(), item.getQuantity(), orderId, current.getId(), InventoryReason.returned, "Order item deleted");
+        if(order.isStockApplied()){
+            inventoryService.recordReturn(item.getVariantId(), item.getQuantity(), orderId, current.getId(), InventoryReason.returned, "Order item deleted");
+        }
 
         orderItemRepository.delete(item);
 
         orderTotalsService.recalculate(orderId);
     }
 
-    private void applyStockChanges(Long previousOrderId, Long previousVariantId, Integer previousQuantity,
-                                   Long newOrderId, Long newVariantId, Integer newQuantity, Long createdBy){
-        if(!previousOrderId.equals(newOrderId) || !previousVariantId.equals(newVariantId)){
-            inventoryService.recordReturn(previousVariantId, previousQuantity, previousOrderId, createdBy, InventoryReason.returned, "Order item updated");
-            inventoryService.recordSale(newVariantId, newQuantity, newOrderId, createdBy, null);
+    private void applyStockChanges(Order previousOrder, Long previousVariantId, Integer previousQuantity,
+                                   Order newOrder, Long newVariantId, Integer newQuantity, Long createdBy){
+        boolean previousApplied = previousOrder.isStockApplied();
+        boolean newApplied = newOrder.isStockApplied();
+        boolean moved = !previousOrder.getId().equals(newOrder.getId()) || !previousVariantId.equals(newVariantId);
+
+        if(previousApplied && moved){
+            inventoryService.recordReturn(previousVariantId, previousQuantity, previousOrder.getId(), createdBy,
+                                          InventoryReason.returned, "Order item updated");
+        }
+
+        if(!newApplied){
+            return;
+        }
+
+        if(!previousApplied || moved){
+            inventoryService.recordSale(newVariantId, newQuantity, newOrder.getId(), createdBy, null);
             return;
         }
 
         int delta = newQuantity - previousQuantity;
 
         if(delta > 0){
-            inventoryService.recordSale(newVariantId, delta, newOrderId, createdBy, null);
+            inventoryService.recordSale(newVariantId, delta, newOrder.getId(), createdBy, null);
         } else if(delta < 0){
-            inventoryService.recordReturn(newVariantId, -delta, newOrderId, createdBy, InventoryReason.returned, "Order item updated");
+            inventoryService.recordReturn(newVariantId, -delta, newOrder.getId(), createdBy, InventoryReason.returned, "Order item updated");
+        }
+    }
+
+    private void validateStock(ProductVariant variant, int quantity){
+        if(variant.getStockQuantity() < quantity){
+            throw new InsufficientStockException("Insufficient stock for SKU " + variant.getSku()
+                                                 + ": requested " + quantity
+                                                 + ", available " + variant.getStockQuantity());
         }
     }
 

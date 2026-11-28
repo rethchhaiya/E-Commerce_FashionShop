@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -67,12 +68,13 @@ class SecurityIntegrationTest {
 
     private Customer user;
     private Customer other;
+    private Customer admin;
 
     @BeforeEach
     void setUp(){
         user = createCustomer("user@test.local", Role.USER);
         other = createCustomer("other@test.local", Role.USER);
-        createCustomer("admin@test.local", Role.ADMIN);
+        admin = createCustomer("admin@test.local", Role.ADMIN);
     }
 
     @Test
@@ -227,7 +229,7 @@ class SecurityIntegrationTest {
 
     @Test
     @WithMockUser(username = "user@test.local", roles = "USER")
-    void creatingOrderWithItemsDecrementsStockAndWritesInventory() throws Exception {
+    void creatingOrderDoesNotDecreaseStockUntilPaymentIsPaid() throws Exception {
         ProductVariant variant = createVariant(10);
 
         MvcResult created = mockMvc.perform(post("/api/order")
@@ -251,8 +253,28 @@ class SecurityIntegrationTest {
             .andExpect(jsonPath("$.items[0].unitCost").value(9.50))
             .andExpect(jsonPath("$.items[0].subtotal").value(59.97));
 
-        ProductVariant updated = productVariantRepository.findById(variant.getId()).orElseThrow();
-        assertThat(updated.getStockQuantity()).isEqualTo(7);
+        MvcResult paymentCreated = mockMvc.perform(post("/api/payment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(paymentJson(orderId.longValue(), "54.97")))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.status").value("pending"))
+            .andReturn();
+
+        Number paymentId = JsonPath.read(paymentCreated.getResponse().getContentAsString(), "$.id");
+
+        ProductVariant afterPaymentCreated = productVariantRepository.findById(variant.getId()).orElseThrow();
+        assertThat(afterPaymentCreated.getStockQuantity()).isEqualTo(10);
+        assertThat(inventoryTransactionRepository.findByOrderIdOrderByCreatedAtDesc(orderId.longValue())).isEmpty();
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("paid"));
+
+        ProductVariant afterPaid = productVariantRepository.findById(variant.getId()).orElseThrow();
+        assertThat(afterPaid.getStockQuantity()).isEqualTo(7);
 
         List<InventoryTransaction> transactions = inventoryTransactionRepository.findByOrderIdOrderByCreatedAtDesc(orderId.longValue());
         assertThat(transactions).hasSize(1);
@@ -261,7 +283,7 @@ class SecurityIntegrationTest {
         assertThat(transaction.getVariantId()).isEqualTo(variant.getId());
         assertThat(transaction.getChangeQty()).isEqualTo(-3);
         assertThat(transaction.getReason()).isEqualTo(InventoryReason.sale);
-        assertThat(transaction.getCreatedBy()).isEqualTo(user.getId());
+        assertThat(transaction.getCreatedBy()).isEqualTo(admin.getId());
     }
 
     @Test
@@ -281,7 +303,7 @@ class SecurityIntegrationTest {
 
     @Test
     @WithMockUser(username = "user@test.local", roles = "USER")
-    void deletingOrderRestoresStock() throws Exception {
+    void deletingPaidOrderRestoresStock() throws Exception {
         ProductVariant variant = createVariant(10);
 
         MvcResult created = mockMvc.perform(post("/api/order")
@@ -292,8 +314,22 @@ class SecurityIntegrationTest {
 
         Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
 
-        ProductVariant afterCreate = productVariantRepository.findById(variant.getId()).orElseThrow();
-        assertThat(afterCreate.getStockQuantity()).isEqualTo(7);
+        MvcResult paymentCreated = mockMvc.perform(post("/api/payment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(paymentJson(orderId.longValue(), "54.97")))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number paymentId = JsonPath.read(paymentCreated.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isOk());
+
+        ProductVariant afterPaid = productVariantRepository.findById(variant.getId()).orElseThrow();
+        assertThat(afterPaid.getStockQuantity()).isEqualTo(7);
 
         mockMvc.perform(delete("/api/order/" + orderId))
             .andExpect(status().isOk());
@@ -340,6 +376,14 @@ class SecurityIntegrationTest {
             "\"shippingProvince\":\"Phnom Penh\"," +
             "\"discount\":5.00," +
             "\"items\":[{\"variantId\":" + variantId + ",\"quantity\":" + quantity + "}]" +
+        "}";
+    }
+
+    private String paymentJson(Long orderId, String amount){
+        return "{" +
+            "\"orderId\":" + orderId + "," +
+            "\"method\":\"card\"," +
+            "\"amount\":" + amount +
         "}";
     }
 

@@ -154,7 +154,7 @@ All business errors use this shape:
 | 403 | Forbidden | The token's role or ownership does not allow the operation |
 | 404 | Not found | Customer, category, product, product variant, address, order, order item, cart, cart item, payment, parent category, or a variant's product not found; also returned when a USER requests another customer's profile, address, order, cart, or payment |
 | 409 | Duplicate | Email, slug, product name, or SKU already used; a variant is listed twice in an order or already exists in a cart |
-| 409 | Conflict | Category cannot be deleted because it still has products; insufficient stock for an order or adjustment; cart already converted to an order |
+| 409 | Conflict | Category cannot be deleted because it still has products; insufficient stock for an order, paid payment, or adjustment; cart already converted to an order |
 | 400 | (Spring default) | Missing or invalid request fields |
 
 ---
@@ -906,9 +906,9 @@ Error: `404` with message `Product-variants not found with id: 999`.
 
 Every order endpoint requires authentication. There is no separate customer and admin endpoint: a `USER` works only with orders and `customerId` values of their own account, while an `ADMIN` can work with any customer's orders. Every order response includes a `customer` summary (`id`, `userName`, `email`) so an `ADMIN` can tell who placed each order, and an `items` array with the order's line items so the caller can see which products were bought. Items are ordered by their `id`.
 
-An order must include at least one line item at creation through `items`; a request without items returns `400`. The server reads each variant's current `price` and `cost`, creates the order items, computes `subtotal` from those prices, and decrements stock in the same transaction. Each line writes a `sale` row to the inventory ledger. There is no way to set `subtotal` directly; it is always derived from the order's items.
+An order must include at least one line item at creation through `items`; a request without items returns `400`. The server reads each variant's current `price` and `cost`, creates the order items, computes `subtotal` from those prices, and checks that stock can cover each line. Creating an order does **not** decrement stock and does not write a `sale` row. There is no way to set `subtotal` directly; it is always derived from the order's items.
 
-Items added later through `POST /api/order-items` also decrement stock; updating or deleting an order item adjusts or restores it. The caller supplies `discount`, and the server stores `total = subtotal - discount`. An order is created with status `pending`. The order status is not set through the order endpoints; it is updated by `PATCH /api/payment/{id}/status` as payments move through their lifecycle.
+Stock is decremented when a payment for the order is first moved to `paid`; that writes one `sale` row per line. `POST`, `PUT`, and `DELETE /api/order-items` check stock but do not change it for unpaid orders; for orders already paid, item changes adjust or restore stock immediately so the paid sale stays in sync. The caller supplies `discount`, and the server stores `total = subtotal - discount`. An order is created with status `pending`. The order status is not set through the order endpoints; it is updated by `PATCH /api/payment/{id}/status` as payments move through their lifecycle.
 
 ### Order fields (used by POST and PUT)
 
@@ -922,7 +922,7 @@ Items added later through `POST /api/order-items` also decrement stock; updating
 | shippingCity | string | yes | `"Phnom Penh"` | Max 100 characters |
 | shippingProvince | string | yes | `"Phnom Penh"` | Max 100 characters |
 | discount | number or null | no | `5.00` | At least `0`. Up to 10 integer digits and 2 decimals. Defaults to `0` when omitted or `null`. Cannot be greater than the computed `subtotal` |
-| items | array | yes on create | see below | Line items to create with the order. At least one item is required on create. The server computes `subtotal` from these items and decrements stock. Must be omitted or empty on update |
+| items | array | yes on create | see below | Line items to create with the order. At least one item is required on create. The server checks stock and computes `subtotal` from these items; stock is decremented when payment becomes `paid`. Must be omitted or empty on update |
 | items[].variantId | number | yes inside an item | `1` | ID of an existing product variant |
 | items[].quantity | integer | yes inside an item | `2` | At least `1`. Cannot exceed the variant's `stockQuantity` |
 
@@ -963,7 +963,7 @@ Items added later through `POST /api/order-items` also decrement stock; updating
 
 ### POST /api/order
 
-Create an order. A `USER` can create an order only for their own `customerId`; `ADMIN` can create an order for any customer. `items` must contain at least one line item; the server computes `subtotal` from the variants' current prices and decrements stock. Returns `201 Created`.
+Create an order. A `USER` can create an order only for their own `customerId`; `ADMIN` can create an order for any customer. `items` must contain at least one line item; the server checks stock and computes `subtotal` from the variants' current prices. Stock is not decremented until a payment is marked `paid`. Returns `201 Created`.
 
 ```json
 {
@@ -1203,7 +1203,7 @@ Errors:
 
 Returns `200 OK` with an empty body. A `USER` can delete only their own orders; `ADMIN` can delete any.
 
-Deleting an order restores the net stock still held by its inventory ledger rows and writes `cancellation` transactions before the order is deleted. Inventory ledger rows are kept; their `orderId` becomes `null` after the order is deleted.
+Deleting an order restores the net stock still held by its inventory ledger rows and writes `cancellation` transactions before the order is deleted. Only paid orders have `sale` rows to restore; deleting an unpaid order changes no stock. Inventory ledger rows are kept; their `orderId` becomes `null` after the order is deleted.
 
 Example: `DELETE /api/order/1`
 
@@ -1215,7 +1215,7 @@ Note: deleting a customer that still has orders is blocked by a database foreign
 
 ## Inventory
 
-Every inventory endpoint requires `ADMIN`. The ledger is append-only: there are no update or delete endpoints. Orders with line items write `sale` rows; adding an item through `/api/order-items` writes a `sale` row; reducing or deleting an item writes `returned` rows; deleting an order writes `cancellation` rows; admins record manual `restock`, `adjustment`, and `damage` rows.
+Every inventory endpoint requires `ADMIN`. The ledger is append-only: there are no update or delete endpoints. The first `paid` payment for an order writes one `sale` row per line item; changing or deleting items of a paid order writes `sale` or `returned` rows; refunding a paid payment writes `returned` rows; deleting an order writes `cancellation` rows; admins record manual `restock`, `adjustment`, and `damage` rows. Creating an unpaid order writes no ledger rows.
 
 Prefer `POST /api/inventory/adjustments` for manual stock changes. `PUT /api/product-variants/{id}` can still set `stockQuantity` directly and does not write a ledger row.
 
@@ -1309,7 +1309,7 @@ Both filters can be combined. Examples: `GET /api/inventory`, `GET /api/inventor
 
 Every order-item endpoint requires authentication. A `USER` works only with items belonging to their own orders; an `ADMIN` can work with any order's items. Order items are the only supported way to change an order's line items after creation.
 
-Creating an item snapshots the variant's current `price` and `cost` into `unitPrice` and `unitCost`, records a `sale` in the inventory ledger, and recomputes the order's `subtotal`, `total`, and `updatedAt`. Updating or deleting an item adjusts or restores stock and recomputes the affected order totals.
+Creating an item snapshots the variant's current `price` and `cost` into `unitPrice` and `unitCost`, checks stock, and recomputes the order's `subtotal`, `total`, and `updatedAt`. For unpaid orders, no inventory ledger row or stock change is made; the sale is recorded when the order is marked paid. For already-paid orders, creating, updating, or deleting an item writes `sale` or `returned` rows immediately and recomputes the affected order totals.
 
 ### Order item fields (used by POST and PUT)
 
@@ -1421,7 +1421,7 @@ Errors:
 
 ### DELETE /api/order-items/{id}
 
-Returns `200 OK` with an empty body. Restores the item's quantity to stock (a `returned` ledger row) and recomputes the order totals. A `USER` can delete only items of their own orders; `ADMIN` can delete any.
+Returns `200 OK` with an empty body. For paid orders, restores the item's quantity to stock (a `returned` ledger row); for unpaid orders, no stock change is made. Recomputes the order totals. A `USER` can delete only items of their own orders; `ADMIN` can delete any.
 
 Example: `DELETE /api/order-items/101`
 
@@ -1516,7 +1516,7 @@ Error: `404` with message `Cart not found with id: 999`.
 
 ### POST /api/cart/{id}/convert
 
-Convert a cart into an order. A `USER` can convert only their own carts; `ADMIN` can convert any customer's cart. The server creates the order from the cart's items using the same rules as `POST /api/order` (current variant prices, stock checks, and `sale` ledger rows), sets `convertedOrderId` on the cart, and deletes the cart's items. Returns `201 Created` with the created order.
+Convert a cart into an order. A `USER` can convert only their own carts; `ADMIN` can convert any customer's cart. The server creates the order from the cart's items using the same rules as `POST /api/order` (current variant prices and stock checks), sets `convertedOrderId` on the cart, and deletes the cart's items. Stock is decremented later when a payment is marked `paid`. Returns `201 Created` with the created order.
 
 Request body:
 
@@ -1562,7 +1562,7 @@ If any item is out of stock or the discount is invalid, the conversion fails and
 
 ## Cart items
 
-Every cart-item endpoint requires authentication. A `USER` works only with items in their own carts; an `ADMIN` can work with any cart's items. Cart items do not reserve or change stock; stock is only affected when an order is created.
+Every cart-item endpoint requires authentication. A `USER` works only with items in their own carts; an `ADMIN` can work with any cart's items. Cart items do not reserve or change stock; stock is affected when a payment for the resulting order is marked `paid`.
 
 ### Cart item fields (used by POST and PUT)
 
@@ -1677,7 +1677,7 @@ Error: `404` with message `Cart item not found with id: 999`.
 
 ## Payments
 
-Every payment endpoint requires authentication. A `USER` works only with payments for their own orders; an `ADMIN` can work with any payment. A payment records how an order is paid; its `amount` must equal the order `total`.
+Every payment endpoint requires authentication. A `USER` works only with payments for their own orders; an `ADMIN` can work with any payment. A payment records how an order is paid; its `amount` must equal the order `total`. Creating a payment does not change stock; the first transition to `paid` decrements stock.
 
 Status changes are made only through `PATCH /api/payment/{id}/status`, which requires `ADMIN` and also updates the related order's status.
 
@@ -1811,7 +1811,7 @@ Allowed transitions:
 | `paid` | `refunded` |
 | `refunded` | none |
 
-Setting the same status is accepted as a no-op. Moving to `paid` requires the payment `amount` to still equal the order's current `total`, and sets `paidAt`. The related order's status is updated in the same request:
+Setting the same status is accepted as a no-op. Moving to `paid` requires the payment `amount` to still equal the order's current `total`, sets `paidAt`, and decrements stock by writing one `sale` row per order item. This happens only once per order; a second `paid` payment does not decrement stock again. Moving to `refunded` restores that stock with `returned` rows. The related order's status is updated in the same request:
 
 | Payment status | Order status change |
 | --- | --- |
@@ -1824,6 +1824,7 @@ Errors:
 - `404` with message `Payment not found with id: 999`
 - `400` with message `Cannot change payment status from <current> to <next>`
 - `400` with message `Payment amount must equal the order total: expected 49.98, got 40.00` when moving to `paid` with a stale amount
+- `409` with message `Insufficient stock for SKU ...` if stock can no longer cover an order item when moving to `paid`
 - `400` (Spring default) for missing or invalid fields
 
 ### DELETE /api/payment/{id}

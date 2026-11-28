@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -23,12 +25,15 @@ import com.example.E_commerce.dto.responses.PaymentResponse;
 import com.example.E_commerce.exception.InvalidPaymentAmountException;
 import com.example.E_commerce.mappers.PaymentMapper;
 import com.example.E_commerce.models.Customer;
+import com.example.E_commerce.models.InventoryReason;
 import com.example.E_commerce.models.Order;
+import com.example.E_commerce.models.OrderItem;
 import com.example.E_commerce.models.OrderStatus;
 import com.example.E_commerce.models.Payment;
 import com.example.E_commerce.models.PaymentMethod;
 import com.example.E_commerce.models.PaymentStatus;
 import com.example.E_commerce.models.Role;
+import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
 import com.example.E_commerce.repository.PaymentRepository;
 import com.example.E_commerce.security.CurrentUserService;
@@ -43,6 +48,12 @@ class PaymentServiceTest {
     private OrderRepository orderRepository;
 
     @Mock
+    private OrderItemRepository orderItemRepository;
+
+    @Mock
+    private InventoryService inventoryService;
+
+    @Mock
     private CurrentUserService currentUserService;
 
     private final PaymentMapper paymentMapper = new PaymentMapper();
@@ -54,7 +65,7 @@ class PaymentServiceTest {
 
     @BeforeEach
     void setUp(){
-        paymentService = new PaymentService(paymentRepository, orderRepository, paymentMapper, currentUserService);
+        paymentService = new PaymentService(paymentRepository, orderRepository, orderItemRepository, inventoryService, paymentMapper, currentUserService);
 
         customer = new Customer();
         customer.setId(1L);
@@ -90,6 +101,7 @@ class PaymentServiceTest {
         ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
         verify(paymentRepository).save(captor.capture());
         assertThat(captor.getValue().getPaidAt()).isNull();
+        verifyNoInteractions(inventoryService);
     }
 
     @Test
@@ -128,13 +140,15 @@ class PaymentServiceTest {
     }
 
     @Test
-    void updateStatusSetsPaidAtAndOrderStatusWhenAmountMatches(){
+    void updateStatusRecordsSaleWhenFirstPaid(){
         Payment payment = pendingPayment("49.98");
 
         when(paymentRepository.findById(10L)).thenReturn(Optional.of(payment));
         when(currentUserService.getCurrentCustomer()).thenReturn(customer);
         when(currentUserService.isAdmin(customer)).thenReturn(false);
         when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
+        when(orderItemRepository.findByOrderId(1L)).thenReturn(List.of(orderItem(5L, 2)));
         when(paymentRepository.save(any(Payment.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         PaymentResponse response = paymentService.updateStatus(10L, statusRequest(PaymentStatus.paid));
@@ -142,6 +156,8 @@ class PaymentServiceTest {
         assertThat(response.getStatus()).isEqualTo(PaymentStatus.paid);
         assertThat(response.getPaidAt()).isNotNull();
         assertThat(order.getStatus()).isEqualTo(OrderStatus.paid);
+        assertThat(order.isStockApplied()).isTrue();
+        verify(inventoryService).recordSale(5L, 2, 1L, 1L, null);
         verify(paymentRepository).save(payment);
         verify(orderRepository).save(order);
     }
@@ -154,6 +170,7 @@ class PaymentServiceTest {
         when(currentUserService.getCurrentCustomer()).thenReturn(customer);
         when(currentUserService.isAdmin(customer)).thenReturn(false);
         when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> paymentService.updateStatus(10L, statusRequest(PaymentStatus.paid)))
             .isInstanceOf(InvalidPaymentAmountException.class)
@@ -161,6 +178,48 @@ class PaymentServiceTest {
 
         verify(paymentRepository, never()).save(any(Payment.class));
         verify(orderRepository, never()).save(any(Order.class));
+        verifyNoInteractions(inventoryService, orderItemRepository);
+    }
+
+    @Test
+    void updateStatusDoesNotRecordSaleTwiceWhenStockAlreadyApplied(){
+        Payment payment = pendingPayment("49.98");
+        order.setStockApplied(true);
+
+        when(paymentRepository.findById(10L)).thenReturn(Optional.of(payment));
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
+        when(paymentRepository.save(any(Payment.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        paymentService.updateStatus(10L, statusRequest(PaymentStatus.paid));
+
+        assertThat(order.isStockApplied()).isTrue();
+        verifyNoInteractions(inventoryService, orderItemRepository);
+    }
+
+    @Test
+    void updateStatusRestoresStockWhenRefunded(){
+        Payment payment = pendingPayment("49.98");
+        payment.setStatus(PaymentStatus.paid);
+        order.setStatus(OrderStatus.paid);
+        order.setStockApplied(true);
+
+        when(paymentRepository.findById(10L)).thenReturn(Optional.of(payment));
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
+        when(orderItemRepository.findByOrderId(1L)).thenReturn(List.of(orderItem(5L, 2)));
+        when(paymentRepository.save(any(Payment.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        PaymentResponse response = paymentService.updateStatus(10L, statusRequest(PaymentStatus.refunded));
+
+        assertThat(response.getStatus()).isEqualTo(PaymentStatus.refunded);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.refunded);
+        assertThat(order.isStockApplied()).isFalse();
+        verify(inventoryService).recordReturn(5L, 2, 1L, 1L, InventoryReason.returned, "Payment refunded");
     }
 
     private Payment pendingPayment(String amount){
@@ -177,6 +236,14 @@ class PaymentServiceTest {
         PaymentStatusRequest request = new PaymentStatusRequest();
         request.setStatus(status);
         return request;
+    }
+
+    private OrderItem orderItem(Long variantId, int quantity){
+        OrderItem item = new OrderItem();
+        item.setOrderId(1L);
+        item.setVariantId(variantId);
+        item.setQuantity(quantity);
+        return item;
     }
 
     private PaymentRequest request(String amount){

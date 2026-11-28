@@ -16,10 +16,13 @@ import com.example.E_commerce.exception.InvalidPaymentStatusException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
 import com.example.E_commerce.mappers.PaymentMapper;
 import com.example.E_commerce.models.Customer;
+import com.example.E_commerce.models.InventoryReason;
 import com.example.E_commerce.models.Order;
+import com.example.E_commerce.models.OrderItem;
 import com.example.E_commerce.models.OrderStatus;
 import com.example.E_commerce.models.Payment;
 import com.example.E_commerce.models.PaymentStatus;
+import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
 import com.example.E_commerce.repository.PaymentRepository;
 import com.example.E_commerce.security.CurrentUserService;
@@ -29,12 +32,16 @@ public class PaymentService {
 
     private final PaymentRepository paymentRepository;
     private final OrderRepository orderRepository;
+    private final OrderItemRepository orderItemRepository;
+    private final InventoryService inventoryService;
     private final PaymentMapper paymentMapper;
     private final CurrentUserService currentUserService;
 
-    public PaymentService(PaymentRepository paymentRepository, OrderRepository orderRepository, PaymentMapper paymentMapper, CurrentUserService currentUserService){
+    public PaymentService(PaymentRepository paymentRepository, OrderRepository orderRepository, OrderItemRepository orderItemRepository, InventoryService inventoryService, PaymentMapper paymentMapper, CurrentUserService currentUserService){
         this.paymentRepository = paymentRepository;
         this.orderRepository = orderRepository;
+        this.orderItemRepository = orderItemRepository;
+        this.inventoryService = inventoryService;
         this.paymentMapper = paymentMapper;
         this.currentUserService = currentUserService;
     }
@@ -105,6 +112,8 @@ public class PaymentService {
     @Transactional
     public PaymentResponse updateStatus(Long id, PaymentStatusRequest request){
         Payment payment = getAccessiblePayment(id);
+        Order order = getAccessibleOrderForUpdate(payment.getOrder().getId());
+        Customer currentCustomer = currentUserService.getCurrentCustomer();
         PaymentStatus current = payment.getStatus();
         PaymentStatus next = request.getStatus();
 
@@ -113,8 +122,11 @@ public class PaymentService {
         }
 
         if(next == PaymentStatus.paid && current != PaymentStatus.paid){
-            validateAmount(payment.getOrder(), payment.getAmount());
+            validateAmount(order, payment.getAmount());
+            applyStockOnPaid(order, currentCustomer.getId());
             payment.setPaidAt(LocalDateTime.now());
+        } else if(next == PaymentStatus.refunded && current != PaymentStatus.refunded){
+            restoreStockOnRefund(order, currentCustomer.getId());
         }
 
         payment.setStatus(next);
@@ -123,7 +135,7 @@ public class PaymentService {
             payment.setTransectionRef(request.getTransectionRef());
         }
 
-        syncOrderStatus(payment.getOrder(), next);
+        syncOrderStatus(order, next);
 
         Payment saved = paymentRepository.save(payment);
 
@@ -145,6 +157,31 @@ public class PaymentService {
             order.setUpdatedAt(LocalDateTime.now());
             orderRepository.save(order);
         }
+    }
+
+    private void applyStockOnPaid(Order order, Long createdBy){
+        if(order.isStockApplied()){
+            return;
+        }
+
+        for(OrderItem item : orderItemRepository.findByOrderId(order.getId())){
+            inventoryService.recordSale(item.getVariantId(), item.getQuantity(), order.getId(), createdBy, null);
+        }
+
+        order.setStockApplied(true);
+    }
+
+    private void restoreStockOnRefund(Order order, Long createdBy){
+        if(!order.isStockApplied()){
+            return;
+        }
+
+        for(OrderItem item : orderItemRepository.findByOrderId(order.getId())){
+            inventoryService.recordReturn(item.getVariantId(), item.getQuantity(), order.getId(), createdBy,
+                                          InventoryReason.returned, "Payment refunded");
+        }
+
+        order.setStockApplied(false);
     }
 
     private boolean isValidTransition(PaymentStatus current, PaymentStatus next){
@@ -176,6 +213,19 @@ public class PaymentService {
 
     private Order getAccessibleOrder(Long orderId){
         Order order = orderRepository.findById(orderId)
+                                     .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+
+        Customer current = currentUserService.getCurrentCustomer();
+
+        if(!currentUserService.isAdmin(current) && !current.getId().equals(order.getCustomer().getId())){
+            throw new ResourceNotFoundException("Order not found with id: " + orderId);
+        }
+
+        return order;
+    }
+
+    private Order getAccessibleOrderForUpdate(Long orderId){
+        Order order = orderRepository.findByIdForUpdate(orderId)
                                      .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
 
         Customer current = currentUserService.getCurrentCustomer();

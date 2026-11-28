@@ -217,7 +217,7 @@ class OrderServiceTest {
     }
 
     @Test
-    void createWithItemsDecrementsStockAndSnapshotsVariantPrices(){
+    void createWithItemsSnapshotsPricesWithoutChangingStock(){
         Customer user = customer(1L, "Reth Chhaiya", "reth@example.com", Role.USER);
         ProductVariant variant = variant(5L, "TSHIRT-BLK-M", "19.99", "9.50", 10);
 
@@ -247,7 +247,12 @@ class OrderServiceTest {
         assertThat(itemCaptor.getValue().getUnitPrice()).isEqualByComparingTo("19.99");
         assertThat(itemCaptor.getValue().getUnitCost()).isEqualByComparingTo("9.50");
 
-        verify(inventoryService).recordSale(variant, 2, 10L, 1L, null);
+        verify(inventoryService, never()).recordSale(any(ProductVariant.class), anyInt(), anyLong(), anyLong(), isNull());
+
+        ArgumentCaptor<Order> orderCaptor = ArgumentCaptor.forClass(Order.class);
+        verify(orderRepository).save(orderCaptor.capture());
+        assertThat(orderCaptor.getValue().isStockApplied()).isFalse();
+
         verify(orderTotalsService).recalculate(10L);
     }
 

@@ -73,4 +73,7 @@ public class Order {
 
     @Column(nullable = false, name = "updated_at")
     private LocalDateTime updatedAt;
+
+    @Column(nullable = false, name = "stock_applied")
+    private boolean stockApplied;
 }
