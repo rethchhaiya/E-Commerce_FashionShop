@@ -16,8 +16,8 @@ Request/response format: `application/json`
 
 | Role | Description |
 | --- | --- |
-| `USER` | Default role for registered customers. Can manage their own profile and their own addresses, place and manage their own orders, and read the catalog |
-| `ADMIN` | Full access to customers, categories, products, and addresses |
+| `USER` | Default role for registered customers. Can manage their own profile, addresses, carts, and orders, pay for their own orders, and read the catalog |
+| `ADMIN` | Full access to customers, categories, products, variants, addresses, orders, carts, payments, and inventory; can also change payment status |
 
 Tokens expire after 60 minutes by default (`JWT_EXPIRATION_MINUTES`). Send the token on every protected request:
 
@@ -116,10 +116,16 @@ Error: `401` with message `Invalid email or password`.
 | POST `/api/order` | no | own `customerId` only | any customer |
 | GET `/api/order` | no | own orders only | all or filtered by `customerId` |
 | GET/PUT/DELETE `/api/order/{id}` | no | own orders only | any |
+| POST/GET/PUT/DELETE `/api/order-items` | no | own orders' items only | all or filtered by `orderId` |
 | GET `/api/inventory` | no | no | yes |
 | POST `/api/inventory/adjustments` | no | no | yes |
+| POST/GET/DELETE `/api/cart` | no | own carts only | all or filtered |
+| POST `/api/cart/{id}/convert` | no | own carts only | any customer |
+| POST/GET/PUT/DELETE `/api/cart-items` | no | own carts' items only | all or filtered |
+| POST/GET/PUT/DELETE `/api/payment` | no | own orders' payments only | all or filtered |
+| PATCH `/api/payment/{id}/status` | no | no | yes |
 
-Requests for another customer's profile, address, or order return `404` to avoid revealing that the resource exists. Missing or invalid tokens return `401`; insufficient roles return `403`.
+Requests for another customer's profile, address, order, cart, cart item, or payment return `404` to avoid revealing that the resource exists. Missing or invalid tokens return `401`; insufficient roles return `403`.
 
 An initial admin can be bootstrapped with the `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment variables, or by promoting an existing customer:
 
@@ -143,12 +149,12 @@ All business errors use this shape:
 
 | HTTP status | error value | Meaning |
 | --- | --- | --- |
-| 400 | Bad request | Invalid parent category, invalid sort field, invalid sort direction, password longer than 72 bytes, or order discount greater than subtotal |
+| 400 | Bad request | Invalid parent category, invalid sort field, invalid sort direction, password longer than 72 bytes, order without items, cart without items, order subtotal exceeding the maximum, order discount greater than subtotal, payment amount not equal to the order total, or an invalid payment status transition |
 | 401 | Unauthorized | Missing or invalid token, or invalid login credentials |
 | 403 | Forbidden | The token's role or ownership does not allow the operation |
-| 404 | Not found | Customer, category, product, product variant, address, order, parent category, or a variant's product not found; also returned when a USER requests another customer's profile, address, or order |
-| 409 | Duplicate | Email, slug, product name, or SKU already used; a variant is listed twice in an order |
-| 409 | Conflict | Category cannot be deleted because it still has products; insufficient stock for an order or adjustment |
+| 404 | Not found | Customer, category, product, product variant, address, order, order item, cart, cart item, payment, parent category, or a variant's product not found; also returned when a USER requests another customer's profile, address, order, cart, or payment |
+| 409 | Duplicate | Email, slug, product name, or SKU already used; a variant is listed twice in an order or already exists in a cart |
+| 409 | Conflict | Category cannot be deleted because it still has products; insufficient stock for an order or adjustment; cart already converted to an order |
 | 400 | (Spring default) | Missing or invalid request fields |
 
 ---
@@ -900,9 +906,9 @@ Error: `404` with message `Product-variants not found with id: 999`.
 
 Every order endpoint requires authentication. There is no separate customer and admin endpoint: a `USER` works only with orders and `customerId` values of their own account, while an `ADMIN` can work with any customer's orders. Every order response includes a `customer` summary (`id`, `userName`, `email`) so an `ADMIN` can tell who placed each order, and an `items` array with the order's line items so the caller can see which products were bought. Items are ordered by their `id`.
 
-An order can include line items at creation through `items`. When `items` are supplied, the server reads each variant's current `price` and `cost`, creates the order items, computes `subtotal` from those prices, and decrements stock in the same transaction. Each line writes a `sale` row to the inventory ledger. Without `items`, the caller supplies `subtotal` and no stock movement is recorded.
+An order must include at least one line item at creation through `items`; a request without items returns `400`. The server reads each variant's current `price` and `cost`, creates the order items, computes `subtotal` from those prices, and decrements stock in the same transaction. Each line writes a `sale` row to the inventory ledger. There is no way to set `subtotal` directly; it is always derived from the order's items.
 
-Items added later through `POST /api/order-items` also decrement stock; updating or deleting an order item adjusts or restores it. The caller supplies `discount`, and the server stores `total = subtotal - discount`. An order is always created with status `pending`; the API has no endpoint to change `status` after creation.
+Items added later through `POST /api/order-items` also decrement stock; updating or deleting an order item adjusts or restores it. The caller supplies `discount`, and the server stores `total = subtotal - discount`. An order is created with status `pending`. The order status is not set through the order endpoints; it is updated by `PATCH /api/payment/{id}/status` as payments move through their lifecycle.
 
 ### Order fields (used by POST and PUT)
 
@@ -915,13 +921,12 @@ Items added later through `POST /api/order-items` also decrement stock; updating
 | shippingAddressLine | string | yes | `"Street 1, Sangkat 2"` | Max 255 characters |
 | shippingCity | string | yes | `"Phnom Penh"` | Max 100 characters |
 | shippingProvince | string | yes | `"Phnom Penh"` | Max 100 characters |
-| subtotal | number | required when `items` is absent | `49.98` | At least `0`. Up to 10 integer digits and 2 decimals. Ignored when `items` is supplied |
-| discount | number or null | no | `5.00` | At least `0`. Defaults to `0` when omitted or `null`. Cannot be greater than `subtotal` |
-| items | array | no | see below | Line items to create with the order. When supplied, the server computes `subtotal` and decrements stock |
+| discount | number or null | no | `5.00` | At least `0`. Up to 10 integer digits and 2 decimals. Defaults to `0` when omitted or `null`. Cannot be greater than the computed `subtotal` |
+| items | array | yes on create | see below | Line items to create with the order. At least one item is required on create. The server computes `subtotal` from these items and decrements stock. Must be omitted or empty on update |
 | items[].variantId | number | yes inside an item | `1` | ID of an existing product variant |
 | items[].quantity | integer | yes inside an item | `2` | At least `1`. Cannot exceed the variant's `stockQuantity` |
 
-`status`, `total`, `createdAt`, and `updatedAt` are set by the server and are never accepted in request bodies.
+`subtotal`, `status`, `total`, `createdAt`, and `updatedAt` are set by the server and are never accepted in request bodies.
 
 ### Order response fields
 
@@ -949,7 +954,7 @@ Items added later through `POST /api/order-items` also decrement stock; updating
 | shippingAddressLine | string | `"Street 1, Sangkat 2"` | |
 | shippingCity | string | `"Phnom Penh"` | |
 | shippingProvince | string | `"Phnom Penh"` | |
-| status | string | `"pending"` | One of `pending`, `paid`, `shipped`, `delivered`, `cancelled`, `refunded`. Always `pending` on create |
+| status | string | `"pending"` | One of `pending`, `paid`, `shipped`, `delivered`, `cancelled`, `refunded`. Created as `pending`; changed only through `PATCH /api/payment/{id}/status` |
 | subtotal | number | `49.98` | |
 | discount | number | `5.00` | `0` when none was supplied |
 | total | number | `44.98` | Always `subtotal - discount` |
@@ -958,25 +963,7 @@ Items added later through `POST /api/order-items` also decrement stock; updating
 
 ### POST /api/order
 
-Create an order. A `USER` can create an order only for their own `customerId`; `ADMIN` can create an order for any customer. Returns `201 Created`.
-
-Order without line items (manual `subtotal`):
-
-```json
-{
-  "customerId": 1,
-  "shippingAddressId": 1,
-  "shippingRecipientName": "Reth Chhaiya",
-  "shippingPhone": "012345678",
-  "shippingAddressLine": "Street 1, Sangkat 2",
-  "shippingCity": "Phnom Penh",
-  "shippingProvince": "Phnom Penh",
-  "subtotal": 49.98,
-  "discount": 5.00
-}
-```
-
-Order with line items (server computes `subtotal` and decrements stock):
+Create an order. A `USER` can create an order only for their own `customerId`; `ADMIN` can create an order for any customer. `items` must contain at least one line item; the server computes `subtotal` from the variants' current prices and decrements stock. Returns `201 Created`.
 
 ```json
 {
@@ -1040,7 +1027,8 @@ Errors:
 - `404` with message `Product-variants not found with id: 999` when an item's `variantId` does not exist
 - `409` with message `Insufficient stock for SKU ...` when an item's `quantity` exceeds the variant's stock
 - `409` with message `This variant is already in the order` when a variant appears twice in `items`
-- `400` with message `Subtotal is required when the order has no items`
+- `400` with message `Order must contain at least one item`
+- `400` with message `Order subtotal exceeds the maximum allowed value`
 - `400` with message `Discount cannot be greater than subtotal`
 - `400` (Spring default) for missing or invalid fields
 
@@ -1144,7 +1132,7 @@ Error: `404` with message `Order not found with id: 999` (also when a `USER` req
 
 ### PUT /api/order/{id}
 
-Update all fields of an order. A `USER` can update only their own orders and must keep their own `customerId`; `ADMIN` can update any order. Send the same body as POST. Returns `200 OK` with the updated order.
+Update the shipping fields and discount of an order. A `USER` can update only their own orders and must keep their own `customerId`; `ADMIN` can update any order. `items` is create-only: send it empty or omit it. The server recomputes `subtotal` from the order's existing items and `discount`, and refreshes `updatedAt`. Returns `200 OK` with the updated order.
 
 Example: `PUT /api/order/1`
 
@@ -1157,7 +1145,6 @@ Example: `PUT /api/order/1`
   "shippingAddressLine": "Street 9, Sangkat 3",
   "shippingCity": "Phnom Penh",
   "shippingProvince": "Phnom Penh",
-  "subtotal": 59.98,
   "discount": 10.00
 }
 ```
@@ -1201,7 +1188,7 @@ Response:
 }
 ```
 
-`status` and `createdAt` never change. `updatedAt` is refreshed and `total` is recomputed on every update. The response still includes the order's existing `items`. `items` is create-only in the request: sending it to this endpoint returns `400`; use `/api/order-items` to change existing line items.
+`createdAt` never changes; `status` is not modified by this endpoint. `updatedAt` is refreshed and `subtotal`/`total` are recomputed from the order's existing items and the new `discount` on every update. If the order has no items, `subtotal` becomes `0` and `discount` must be `0`. The response still includes the order's existing `items`. Sending a non-empty `items` returns `400`; use `/api/order-items` to change existing line items.
 
 Errors:
 - `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
@@ -1209,7 +1196,7 @@ Errors:
 - `404` with message `Customer not found`
 - `404` with message `Address not found with id: 999`
 - `400` with message `Order items can only be set when creating an order; use /api/order-items`
-- `400` with message `Subtotal is required when the order has no items`
+- `400` with message `Order subtotal exceeds the maximum allowed value`
 - `400` with message `Discount cannot be greater than subtotal`
 
 ### DELETE /api/order/{id}
@@ -1315,3 +1302,536 @@ Both filters can be combined. Examples: `GET /api/inventory`, `GET /api/inventor
   }
 ]
 ```
+
+---
+
+## Order items
+
+Every order-item endpoint requires authentication. A `USER` works only with items belonging to their own orders; an `ADMIN` can work with any order's items. Order items are the only supported way to change an order's line items after creation.
+
+Creating an item snapshots the variant's current `price` and `cost` into `unitPrice` and `unitCost`, records a `sale` in the inventory ledger, and recomputes the order's `subtotal`, `total`, and `updatedAt`. Updating or deleting an item adjusts or restores stock and recomputes the affected order totals.
+
+### Order item fields (used by POST and PUT)
+
+| Field | Type | Required | Example | Notes |
+| --- | --- | --- | --- | --- |
+| orderId | number | yes | `1` | ID of an existing, accessible order |
+| variantId | number | yes | `1` | ID of an existing product variant |
+| quantity | integer | yes | `2` | At least `1`. Cannot exceed the variant's `stockQuantity` |
+
+`unitPrice` and `unitCost` are snapshots set by the server and are never accepted in request bodies.
+
+### Order item response fields
+
+| Field | Type | Example | Notes |
+| --- | --- | --- | --- |
+| id | number | `101` | Generated by the server |
+| orderId | number | `1` | |
+| variantId | number | `1` | |
+| quantity | integer | `2` | |
+| unitPrice | number | `24.99` | Price snapshot taken when the item was added |
+| unitCost | number | `12.00` | Cost snapshot taken when the item was added |
+
+### POST /api/order-items
+
+Create a line item on an existing order. Returns `201 Created`.
+
+```json
+{
+  "orderId": 1,
+  "variantId": 1,
+  "quantity": 2
+}
+```
+
+Response:
+
+```json
+{
+  "id": 101,
+  "orderId": 1,
+  "variantId": 1,
+  "quantity": 2,
+  "unitPrice": 24.99,
+  "unitCost": 12.00
+}
+```
+
+Errors:
+- `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
+- `404` with message `Product-variants not found with id: 999`
+- `409` with message `This variant is already in the order`
+- `409` with message `Insufficient stock for SKU ...`
+- `400` (Spring default) for missing or invalid fields
+
+### GET /api/order-items
+
+Returns `200 OK` with an array of order items. A `USER` only ever receives items from their own orders; `ADMIN` receives all items or filters by `orderId`. Not sorted or paginated.
+
+Query parameters:
+
+| Parameter | Type | Default | Example | Notes |
+| --- | --- | --- | --- | --- |
+| orderId | number | not set | `1` | When set, only items for this order are returned. `ADMIN` may use any order; a `USER` must own it |
+
+Example: `GET /api/order-items?orderId=1`
+
+```json
+[
+  {
+    "id": 101,
+    "orderId": 1,
+    "variantId": 1,
+    "quantity": 2,
+    "unitPrice": 24.99,
+    "unitCost": 12.00
+  }
+]
+```
+
+### GET /api/order-items/{id}
+
+Returns `200 OK` with one item. A `USER` can read only items of their own orders; `ADMIN` can read any.
+
+Example: `GET /api/order-items/101`
+
+Error: `404` with message `Order item not found with id: 999` (also when a `USER` targets an item in another customer's order).
+
+### PUT /api/order-items/{id}
+
+Update an item's order, variant, and quantity. Returns `200 OK` with the updated item. The item may be moved to another accessible order or variant; when the variant changes, the new variant's `price` and `cost` are snapshotted. Stock is adjusted: the previous quantity is returned and the new quantity is sold, or only the delta is applied when the order and variant are unchanged.
+
+Example: `PUT /api/order-items/101`
+
+```json
+{
+  "orderId": 1,
+  "variantId": 1,
+  "quantity": 3
+}
+```
+
+Errors:
+- `404` with message `Order item not found with id: 999`
+- `404` with message `Order not found with id: 999`
+- `404` with message `Product-variants not found with id: 999`
+- `409` with message `This variant is already in the order`
+- `409` with message `Insufficient stock for SKU ...`
+- `400` (Spring default) for missing or invalid fields
+
+### DELETE /api/order-items/{id}
+
+Returns `200 OK` with an empty body. Restores the item's quantity to stock (a `returned` ledger row) and recomputes the order totals. A `USER` can delete only items of their own orders; `ADMIN` can delete any.
+
+Example: `DELETE /api/order-items/101`
+
+Error: `404` with message `Order item not found with id: 999`.
+
+---
+
+## Carts
+
+Every cart endpoint requires authentication. A `USER` works only with their own carts; an `ADMIN` can work with any customer's carts. A cart is a container for cart items; `POST /api/cart/{id}/convert` turns its items into an order, records the order in `convertedOrderId`, and clears the cart's items.
+
+### Cart fields (used by POST)
+
+| Field | Type | Required | Example | Notes |
+| --- | --- | --- | --- | --- |
+| customerId | number | yes | `1` | A `USER` must use their own customer ID; `ADMIN` can use any |
+
+### Cart response fields
+
+| Field | Type | Example | Notes |
+| --- | --- | --- | --- |
+| id | number | `1` | Generated by the server |
+| customerId | number | `1` | Owner of the cart |
+| createdAt | string | `"2026-11-26T10:00:00.123456"` | ISO date-time, set by the server |
+| convertedOrderId | number or null | `null` | Order the cart was converted into. `null` until the cart is converted; a converted cart cannot be converted again |
+
+### POST /api/cart
+
+Create a cart for the authenticated `USER`, or for any customer when called by an `ADMIN`. Returns `201 Created`.
+
+```json
+{
+  "customerId": 1
+}
+```
+
+Response:
+
+```json
+{
+  "id": 1,
+  "customerId": 1,
+  "createdAt": "2026-11-26T10:00:00.123456",
+  "convertedOrderId": null
+}
+```
+
+Errors:
+- `403` with message `Access denied` when a `USER` uses another customer's `customerId`
+- `404` with message `Customer not found` (`ADMIN` only)
+
+### GET /api/cart
+
+Returns `200 OK` with an array of carts. A `USER` only ever receives their own carts; `ADMIN` receives all carts or filters by `customerId`.
+
+Query parameters:
+
+| Parameter | Type | Default | Example | Notes |
+| --- | --- | --- | --- | --- |
+| customerId | number | not set | `1` | `ADMIN` only. When set, only carts belonging to this customer are returned. Ignored for `USER` |
+
+Examples:
+- `GET /api/cart`
+- `GET /api/cart?customerId=1` (`ADMIN`)
+
+```json
+[
+  {
+    "id": 1,
+    "customerId": 1,
+    "createdAt": "2026-11-26T10:00:00.123456",
+    "convertedOrderId": null
+  }
+]
+```
+
+### GET /api/cart/{id}
+
+Returns `200 OK` with one cart. A `USER` can read only their own carts; `ADMIN` can read any.
+
+Example: `GET /api/cart/1`
+
+Error: `404` with message `Cart not found with id: 999` (also when a `USER` requests another customer's cart).
+
+### DELETE /api/cart/{id}
+
+Returns `200 OK` with an empty body. Deleting a cart also deletes its cart items. A `USER` can delete only their own carts; `ADMIN` can delete any.
+
+Example: `DELETE /api/cart/1`
+
+Error: `404` with message `Cart not found with id: 999`.
+
+### POST /api/cart/{id}/convert
+
+Convert a cart into an order. A `USER` can convert only their own carts; `ADMIN` can convert any customer's cart. The server creates the order from the cart's items using the same rules as `POST /api/order` (current variant prices, stock checks, and `sale` ledger rows), sets `convertedOrderId` on the cart, and deletes the cart's items. Returns `201 Created` with the created order.
+
+Request body:
+
+| Field | Type | Required | Example | Notes |
+| --- | --- | --- | --- | --- |
+| shippingAddressId | number or null | no | `1` | Must belong to the cart's customer when set |
+| shippingRecipientName | string | yes | `"Reth Chhaiya"` | Max 255 characters |
+| shippingPhone | string | yes | `"012345678"` | Max 20 characters |
+| shippingAddressLine | string | yes | `"Street 1, Sangkat 2"` | Max 255 characters |
+| shippingCity | string | yes | `"Phnom Penh"` | Max 100 characters |
+| shippingProvince | string | yes | `"Phnom Penh"` | Max 100 characters |
+| discount | number or null | no | `5.00` | At least `0`. Defaults to `0` when omitted or `null`. Cannot be greater than the computed `subtotal` |
+
+Example: `POST /api/cart/1/convert`
+
+```json
+{
+  "shippingAddressId": 1,
+  "shippingRecipientName": "Reth Chhaiya",
+  "shippingPhone": "012345678",
+  "shippingAddressLine": "Street 1, Sangkat 2",
+  "shippingCity": "Phnom Penh",
+  "shippingProvince": "Phnom Penh",
+  "discount": 5.00
+}
+```
+
+Response: `201 Created` with the same order shape as `POST /api/order`.
+
+Errors:
+- `404` with message `Cart not found with id: 999` (also when a `USER` targets another customer's cart)
+- `409` with message `Cart has already been converted to order 1`
+- `400` with message `Cart has no items`
+- `404` with message `Address not found with id: 999` when `shippingAddressId` does not exist or does not belong to the cart's customer
+- `404` with message `Product-variants not found with id: 999`
+- `409` with message `Insufficient stock for SKU ...`
+- `400` with message `Discount cannot be greater than subtotal`
+- `400` (Spring default) for missing or invalid fields
+
+If any item is out of stock or the discount is invalid, the conversion fails and the cart is left unchanged.
+
+---
+
+## Cart items
+
+Every cart-item endpoint requires authentication. A `USER` works only with items in their own carts; an `ADMIN` can work with any cart's items. Cart items do not reserve or change stock; stock is only affected when an order is created.
+
+### Cart item fields (used by POST and PUT)
+
+| Field | Type | Required | Example | Notes |
+| --- | --- | --- | --- | --- |
+| cartId | number | yes | `1` | ID of an existing, accessible cart |
+| variantId | number | yes | `1` | ID of an existing product variant |
+| quantity | integer | yes | `2` | At least `1`. Not checked against stock |
+
+### Cart item response fields
+
+| Field | Type | Example | Notes |
+| --- | --- | --- | --- |
+| id | number | `10` | Generated by the server |
+| cartId | number | `1` | |
+| variantId | number | `1` | |
+| quantity | integer | `2` | |
+| addedAt | string | `"2026-11-26T10:05:00.123456"` | ISO date-time, set by the server |
+
+### POST /api/cart-items
+
+Add a variant to an accessible cart. Returns `201 Created`. A variant can appear only once per cart; to change the quantity, use `PUT`.
+
+```json
+{
+  "cartId": 1,
+  "variantId": 1,
+  "quantity": 2
+}
+```
+
+Response:
+
+```json
+{
+  "id": 10,
+  "cartId": 1,
+  "variantId": 1,
+  "quantity": 2,
+  "addedAt": "2026-11-26T10:05:00.123456"
+}
+```
+
+Errors:
+- `404` with message `Cart not found with id: 999` (also when a `USER` targets another customer's cart)
+- `404` with message `Product-variants not found with id: 999`
+- `409` with message `This variant is already in the cart`
+- `400` (Spring default) for missing or invalid fields
+
+### GET /api/cart-items
+
+Returns `200 OK` with an array of cart items. A `USER` only ever receives items from their own carts; `ADMIN` receives all items or filters by `cartId`.
+
+Query parameters:
+
+| Parameter | Type | Default | Example | Notes |
+| --- | --- | --- | --- | --- |
+| cartId | number | not set | `1` | When set, only items for this cart are returned. `ADMIN` may use any cart; a `USER` must own it |
+
+Example: `GET /api/cart-items?cartId=1`
+
+```json
+[
+  {
+    "id": 10,
+    "cartId": 1,
+    "variantId": 1,
+    "quantity": 2,
+    "addedAt": "2026-11-26T10:05:00.123456"
+  }
+]
+```
+
+### GET /api/cart-items/{id}
+
+Returns `200 OK` with one item. A `USER` can read only items in their own carts; `ADMIN` can read any.
+
+Example: `GET /api/cart-items/10`
+
+Error: `404` with message `Cart item not found with id: 999` (also when a `USER` targets an item in another customer's cart).
+
+### PUT /api/cart-items/{id}
+
+Update an item's cart, variant, and quantity. Returns `200 OK` with the updated item. The item may be moved to another accessible cart; the duplicate-variant check applies when the cart or variant changes.
+
+Example: `PUT /api/cart-items/10`
+
+```json
+{
+  "cartId": 1,
+  "variantId": 1,
+  "quantity": 3
+}
+```
+
+Errors:
+- `404` with message `Cart item not found with id: 999`
+- `404` with message `Cart not found with id: 999`
+- `404` with message `Product-variants not found with id: 999`
+- `409` with message `This variant is already in the cart`
+- `400` (Spring default) for missing or invalid fields
+
+### DELETE /api/cart-items/{id}
+
+Returns `200 OK` with an empty body. A `USER` can delete only items in their own carts; `ADMIN` can delete any.
+
+Example: `DELETE /api/cart-items/10`
+
+Error: `404` with message `Cart item not found with id: 999`.
+
+---
+
+## Payments
+
+Every payment endpoint requires authentication. A `USER` works only with payments for their own orders; an `ADMIN` can work with any payment. A payment records how an order is paid; its `amount` must equal the order `total`.
+
+Status changes are made only through `PATCH /api/payment/{id}/status`, which requires `ADMIN` and also updates the related order's status.
+
+### Payment fields (used by POST and PUT)
+
+| Field | Type | Required | Example | Notes |
+| --- | --- | --- | --- | --- |
+| orderId | number | yes | `1` | ID of an existing, accessible order |
+| method | string | yes | `"card"` | One of `cash_on_delivery`, `card`, `bank_transfer`, `qr_payment` |
+| amount | number | yes | `49.98` | At least `0`. Up to 12 integer digits and 2 decimals. Must equal the order's `total` |
+| transectionRef | string or null | no | `"TXN-12345"` | Max 255 characters. Field name is spelled `transectionRef` |
+
+### Payment response fields
+
+| Field | Type | Example | Notes |
+| --- | --- | --- | --- |
+| id | number | `1` | Generated by the server |
+| orderId | number | `1` | |
+| method | string | `"card"` | See the enum above |
+| amount | number | `49.98` | |
+| status | string | `"pending"` | One of `pending`, `paid`, `failed`, `refunded` |
+| transectionRef | string or null | `"TXN-12345"` | |
+| paidAt | string or null | `null` | `null` until the payment becomes `paid`; set when the status moves to `paid` |
+
+### POST /api/payment
+
+Create a payment for an accessible order. `amount` must equal the order's `total`. The payment is created with status `pending` and `paidAt` `null`. Returns `201 Created`.
+
+```json
+{
+  "orderId": 1,
+  "method": "card",
+  "amount": 49.98,
+  "transectionRef": "TXN-12345"
+}
+```
+
+Response:
+
+```json
+{
+  "id": 1,
+  "orderId": 1,
+  "method": "card",
+  "amount": 49.98,
+  "status": "pending",
+  "transectionRef": "TXN-12345",
+  "paidAt": null
+}
+```
+
+Errors:
+- `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
+- `400` with message `Payment amount must equal the order total: expected 49.98, got 40.00`
+- `400` (Spring default) for missing or invalid fields
+
+### GET /api/payment
+
+Returns `200 OK` with an array of payments. A `USER` only ever receives payments for their own orders; `ADMIN` receives all payments or filters by `orderId`.
+
+Query parameters:
+
+| Parameter | Type | Default | Example | Notes |
+| --- | --- | --- | --- | --- |
+| orderId | number | not set | `1` | When set, only payments for this order are returned. `ADMIN` may use any order; a `USER` must own it |
+
+Examples:
+- `GET /api/payment`
+- `GET /api/payment?orderId=1`
+
+```json
+[
+  {
+    "id": 1,
+    "orderId": 1,
+    "method": "card",
+    "amount": 49.98,
+    "status": "pending",
+    "transectionRef": "TXN-12345",
+    "paidAt": null
+  }
+]
+```
+
+### GET /api/payment/{id}
+
+Returns `200 OK` with one payment. A `USER` can read only payments for their own orders; `ADMIN` can read any.
+
+Example: `GET /api/payment/1`
+
+Error: `404` with message `Payment not found with id: 999` (also when a `USER` targets a payment for another customer's order).
+
+### PUT /api/payment/{id}
+
+Update a payment's order, method, amount, and reference. `amount` must equal the (possibly new) order's `total`. Returns `200 OK` with the updated payment. `status` and `paidAt` are not changed by this endpoint.
+
+Example: `PUT /api/payment/1`
+
+```json
+{
+  "orderId": 1,
+  "method": "bank_transfer",
+  "amount": 49.98,
+  "transectionRef": "TXN-67890"
+}
+```
+
+Errors:
+- `404` with message `Payment not found with id: 999`
+- `404` with message `Order not found with id: 999`
+- `400` with message `Payment amount must equal the order total: expected 49.98, got 40.00`
+- `400` (Spring default) for missing or invalid fields
+
+### PATCH /api/payment/{id}/status
+
+**ADMIN only.** Change a payment's status and optionally its `transectionRef`. Returns `200 OK` with the updated payment.
+
+```json
+{
+  "status": "paid",
+  "transectionRef": "TXN-12345"
+}
+```
+
+Allowed transitions:
+
+| From | Allowed to |
+| --- | --- |
+| `pending` | `paid`, `failed` |
+| `failed` | `paid` |
+| `paid` | `refunded` |
+| `refunded` | none |
+
+Setting the same status is accepted as a no-op. Moving to `paid` requires the payment `amount` to still equal the order's current `total`, and sets `paidAt`. The related order's status is updated in the same request:
+
+| Payment status | Order status change |
+| --- | --- |
+| `paid` | `pending` or `cancelled` becomes `paid` |
+| `failed` | `pending` becomes `cancelled` |
+| `refunded` | `paid`, `shipped`, or `delivered` becomes `refunded` |
+| `pending` | no change |
+
+Errors:
+- `404` with message `Payment not found with id: 999`
+- `400` with message `Cannot change payment status from <current> to <next>`
+- `400` with message `Payment amount must equal the order total: expected 49.98, got 40.00` when moving to `paid` with a stale amount
+- `400` (Spring default) for missing or invalid fields
+
+### DELETE /api/payment/{id}
+
+Returns `200 OK` with an empty body. A `USER` can delete only payments for their own orders; `ADMIN` can delete any.
+
+Example: `DELETE /api/payment/1`
+
+Error: `404` with message `Payment not found with id: 999`.
+
+Note: an order that still has payments cannot be deleted; the database foreign key rejects the delete and the API returns a server error (`500`).
