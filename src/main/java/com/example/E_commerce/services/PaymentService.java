@@ -1,5 +1,6 @@
 package com.example.E_commerce.services;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -10,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.example.E_commerce.dto.requests.PaymentRequest;
 import com.example.E_commerce.dto.requests.PaymentStatusRequest;
 import com.example.E_commerce.dto.responses.PaymentResponse;
+import com.example.E_commerce.exception.InvalidPaymentAmountException;
 import com.example.E_commerce.exception.InvalidPaymentStatusException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
 import com.example.E_commerce.mappers.PaymentMapper;
@@ -40,11 +42,11 @@ public class PaymentService {
     @Transactional
     public PaymentResponse create(PaymentRequest request){
         Order order = getAccessibleOrder(request.getOrderId());
+        validateAmount(order, request.getAmount());
 
         Payment payment = new Payment();
         payment.setOrder(order);
         copyRequest(payment, request);
-        payment.setPaidAt(LocalDateTime.now());
         payment.setStatus(PaymentStatus.pending);
 
         Payment saved = paymentRepository.save(payment);
@@ -85,6 +87,7 @@ public class PaymentService {
     public PaymentResponse update(Long id, PaymentRequest request){
         Payment payment = getAccessiblePayment(id);
         Order order = getAccessibleOrder(request.getOrderId());
+        validateAmount(order, request.getAmount());
 
         payment.setOrder(order);
         copyRequest(payment, request);
@@ -110,6 +113,7 @@ public class PaymentService {
         }
 
         if(next == PaymentStatus.paid && current != PaymentStatus.paid){
+            validateAmount(payment.getOrder(), payment.getAmount());
             payment.setPaidAt(LocalDateTime.now());
         }
 
@@ -154,6 +158,14 @@ public class PaymentService {
             case paid -> next == PaymentStatus.refunded;
             case refunded -> false;
         };
+    }
+
+    private void validateAmount(Order order, BigDecimal amount){
+        if(amount == null || amount.compareTo(order.getTotal()) != 0){
+            throw new InvalidPaymentAmountException(
+                "Payment amount must equal the order total: expected " + order.getTotal().toPlainString()
+                + ", got " + (amount == null ? "null" : amount.toPlainString()));
+        }
     }
 
     private void copyRequest(Payment payment, PaymentRequest request){

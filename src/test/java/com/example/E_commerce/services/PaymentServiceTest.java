@@ -1,0 +1,189 @@
+package com.example.E_commerce.services;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.math.BigDecimal;
+import java.util.Optional;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import com.example.E_commerce.dto.requests.PaymentRequest;
+import com.example.E_commerce.dto.requests.PaymentStatusRequest;
+import com.example.E_commerce.dto.responses.PaymentResponse;
+import com.example.E_commerce.exception.InvalidPaymentAmountException;
+import com.example.E_commerce.mappers.PaymentMapper;
+import com.example.E_commerce.models.Customer;
+import com.example.E_commerce.models.Order;
+import com.example.E_commerce.models.OrderStatus;
+import com.example.E_commerce.models.Payment;
+import com.example.E_commerce.models.PaymentMethod;
+import com.example.E_commerce.models.PaymentStatus;
+import com.example.E_commerce.models.Role;
+import com.example.E_commerce.repository.OrderRepository;
+import com.example.E_commerce.repository.PaymentRepository;
+import com.example.E_commerce.security.CurrentUserService;
+
+@ExtendWith(MockitoExtension.class)
+class PaymentServiceTest {
+
+    @Mock
+    private PaymentRepository paymentRepository;
+
+    @Mock
+    private OrderRepository orderRepository;
+
+    @Mock
+    private CurrentUserService currentUserService;
+
+    private final PaymentMapper paymentMapper = new PaymentMapper();
+
+    private PaymentService paymentService;
+
+    private Customer customer;
+    private Order order;
+
+    @BeforeEach
+    void setUp(){
+        paymentService = new PaymentService(paymentRepository, orderRepository, paymentMapper, currentUserService);
+
+        customer = new Customer();
+        customer.setId(1L);
+        customer.setEmail("user@test.local");
+        customer.setRole(Role.USER);
+
+        order = new Order();
+        order.setId(1L);
+        order.setCustomer(customer);
+        order.setStatus(OrderStatus.pending);
+        order.setSubtotal(new BigDecimal("49.98"));
+        order.setDiscount(BigDecimal.ZERO);
+        order.setTotal(new BigDecimal("49.98"));
+    }
+
+    @Test
+    void createLeavesPaidAtNullUntilPaid(){
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+        when(paymentRepository.save(any(Payment.class))).thenAnswer(invocation -> {
+            Payment payment = invocation.getArgument(0);
+            payment.setId(10L);
+            return payment;
+        });
+
+        PaymentResponse response = paymentService.create(request("49.98"));
+
+        assertThat(response.getId()).isEqualTo(10L);
+        assertThat(response.getStatus()).isEqualTo(PaymentStatus.pending);
+        assertThat(response.getPaidAt()).isNull();
+
+        ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+        verify(paymentRepository).save(captor.capture());
+        assertThat(captor.getValue().getPaidAt()).isNull();
+    }
+
+    @Test
+    void createRejectsAmountThatDoesNotEqualOrderTotal(){
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> paymentService.create(request("40.00")))
+            .isInstanceOf(InvalidPaymentAmountException.class)
+            .hasMessageContaining("must equal the order total")
+            .hasMessageContaining("49.98");
+
+        verify(paymentRepository, never()).save(any(Payment.class));
+    }
+
+    @Test
+    void updateRejectsAmountThatDoesNotEqualOrderTotal(){
+        Payment payment = new Payment();
+        payment.setId(10L);
+        payment.setOrder(order);
+        payment.setMethod(PaymentMethod.card);
+        payment.setAmount(new BigDecimal("49.98"));
+        payment.setStatus(PaymentStatus.pending);
+
+        when(paymentRepository.findById(10L)).thenReturn(Optional.of(payment));
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> paymentService.update(10L, request("40.00")))
+            .isInstanceOf(InvalidPaymentAmountException.class)
+            .hasMessageContaining("must equal the order total");
+
+        verify(paymentRepository, never()).save(any(Payment.class));
+    }
+
+    @Test
+    void updateStatusSetsPaidAtAndOrderStatusWhenAmountMatches(){
+        Payment payment = pendingPayment("49.98");
+
+        when(paymentRepository.findById(10L)).thenReturn(Optional.of(payment));
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+        when(paymentRepository.save(any(Payment.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        PaymentResponse response = paymentService.updateStatus(10L, statusRequest(PaymentStatus.paid));
+
+        assertThat(response.getStatus()).isEqualTo(PaymentStatus.paid);
+        assertThat(response.getPaidAt()).isNotNull();
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.paid);
+        verify(paymentRepository).save(payment);
+        verify(orderRepository).save(order);
+    }
+
+    @Test
+    void updateStatusRejectsPaidWhenAmountDoesNotEqualOrderTotal(){
+        Payment payment = pendingPayment("40.00");
+
+        when(paymentRepository.findById(10L)).thenReturn(Optional.of(payment));
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> paymentService.updateStatus(10L, statusRequest(PaymentStatus.paid)))
+            .isInstanceOf(InvalidPaymentAmountException.class)
+            .hasMessageContaining("must equal the order total");
+
+        verify(paymentRepository, never()).save(any(Payment.class));
+        verify(orderRepository, never()).save(any(Order.class));
+    }
+
+    private Payment pendingPayment(String amount){
+        Payment payment = new Payment();
+        payment.setId(10L);
+        payment.setOrder(order);
+        payment.setMethod(PaymentMethod.card);
+        payment.setAmount(new BigDecimal(amount));
+        payment.setStatus(PaymentStatus.pending);
+        return payment;
+    }
+
+    private PaymentStatusRequest statusRequest(PaymentStatus status){
+        PaymentStatusRequest request = new PaymentStatusRequest();
+        request.setStatus(status);
+        return request;
+    }
+
+    private PaymentRequest request(String amount){
+        PaymentRequest request = new PaymentRequest();
+        request.setOrderId(1L);
+        request.setMethod(PaymentMethod.card);
+        request.setAmount(new BigDecimal(amount));
+        return request;
+    }
+}

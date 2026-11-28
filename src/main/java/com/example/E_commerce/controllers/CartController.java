@@ -13,8 +13,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.example.E_commerce.dto.requests.CartConversionRequest;
 import com.example.E_commerce.dto.requests.CartRequest;
 import com.example.E_commerce.dto.responses.CartResponse;
+import com.example.E_commerce.dto.responses.OrderResponse;
 import com.example.E_commerce.services.CartService;
 
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -44,6 +46,11 @@ public class CartController {
     @GetMapping("/{id}")
     public CartResponse getById(@PathVariable Long id){
         return cartService.getById(id);
+    }
+
+    @PostMapping("/{id}/convert")
+    public ResponseEntity<OrderResponse> convert(@PathVariable Long id, @Valid @RequestBody CartConversionRequest request){
+        return ResponseEntity.status(HttpStatus.CREATED).body(cartService.convert(id, request));
     }
 
     @DeleteMapping("/{id}")
