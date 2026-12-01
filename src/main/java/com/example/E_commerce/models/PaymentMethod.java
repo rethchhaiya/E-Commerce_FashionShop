@@ -4,5 +4,6 @@ public enum PaymentMethod {
     cash_on_delivery,
     card,
     bank_transfer,
-    qr_payment
+    qr_payment,
+    payway
 }

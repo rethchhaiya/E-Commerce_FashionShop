@@ -20,7 +20,7 @@ public class OpenApiConfig {
                 .info(new Info()
                         .title("E-commerce API")
                         .description("REST API for customers, addresses, categories, products, product variants, orders, "
-                                + "order items, carts, cart items, payments, and inventory. "
+                                + "order items, carts, cart items, payments, PayWay checkout, and inventory. "
                                 + "Call POST /api/auth/login, then use Authorize to send the JWT.")
                         .version("1.0.0"))
                 .addSecurityItem(new SecurityRequirement().addList(BEARER_AUTH))

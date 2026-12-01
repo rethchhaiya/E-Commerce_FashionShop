@@ -54,4 +54,13 @@ public class Payment {
 
     @Column(name = "paid_at")
     private LocalDateTime paidAt;
+
+    @Column(name = "payway_tran_id", length = 20)
+    private String paywayTranId;
+
+    @Column(name = "payway_apv", length = 50)
+    private String paywayApv;
+
+    @Column(name = "payway_status", length = 30)
+    private String paywayStatus;
 }

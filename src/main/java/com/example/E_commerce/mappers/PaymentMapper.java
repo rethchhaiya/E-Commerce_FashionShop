@@ -19,7 +19,10 @@ public class PaymentMapper {
             payment.getAmount(),
             payment.getStatus(),
             payment.getTransectionRef(),
-            payment.getPaidAt()
+            payment.getPaidAt(),
+            payment.getPaywayTranId(),
+            payment.getPaywayApv(),
+            payment.getPaywayStatus()
         );
     }
 }

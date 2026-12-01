@@ -181,4 +181,14 @@ public class GlobalExceptionHandler {
 
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
     }
+
+    @ExceptionHandler(PayWayException.class)
+    public ResponseEntity<Map<String, Object>> handlePayWay(PayWayException exception){
+        Map<String, Object> body = new HashMap<>();
+        body.put("status", 502);
+        body.put("error", "Bad gateway");
+        body.put("message", exception.getMessage());
+
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(body);
+    }
 }

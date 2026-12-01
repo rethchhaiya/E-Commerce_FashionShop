@@ -114,8 +114,12 @@ public class PaymentService {
         Payment payment = getAccessiblePayment(id);
         Order order = getAccessibleOrderForUpdate(payment.getOrder().getId());
         Customer currentCustomer = currentUserService.getCurrentCustomer();
+
+        return applyStatus(payment, order, request.getStatus(), request.getTransectionRef(), currentCustomer.getId());
+    }
+
+    public PaymentResponse applyStatus(Payment payment, Order order, PaymentStatus next, String transectionRef, Long createdBy){
         PaymentStatus current = payment.getStatus();
-        PaymentStatus next = request.getStatus();
 
         if(!isValidTransition(current, next)){
             throw new InvalidPaymentStatusException("Cannot change payment status from " + current + " to " + next);
@@ -123,16 +127,16 @@ public class PaymentService {
 
         if(next == PaymentStatus.paid && current != PaymentStatus.paid){
             validateAmount(order, payment.getAmount());
-            applyStockOnPaid(order, currentCustomer.getId());
+            applyStockOnPaid(order, createdBy);
             payment.setPaidAt(LocalDateTime.now());
         } else if(next == PaymentStatus.refunded && current != PaymentStatus.refunded){
-            restoreStockOnRefund(order, currentCustomer.getId());
+            restoreStockOnRefund(order, createdBy);
         }
 
         payment.setStatus(next);
 
-        if(request.getTransectionRef() != null){
-            payment.setTransectionRef(request.getTransectionRef());
+        if(transectionRef != null){
+            payment.setTransectionRef(transectionRef);
         }
 
         syncOrderStatus(order, next);
@@ -140,6 +144,14 @@ public class PaymentService {
         Payment saved = paymentRepository.save(payment);
 
         return paymentMapper.toResponse(saved);
+    }
+
+    public Order requireAccessibleOrder(Long orderId){
+        return getAccessibleOrder(orderId);
+    }
+
+    public Payment requireAccessiblePayment(Long id){
+        return getAccessiblePayment(id);
     }
 
     private void syncOrderStatus(Order order, PaymentStatus status){

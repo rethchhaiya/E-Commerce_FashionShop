@@ -1688,7 +1688,7 @@ Status changes are made only through `PATCH /api/payment/{id}/status`, which req
 | Field | Type | Required | Example | Notes |
 | --- | --- | --- | --- | --- |
 | orderId | number | yes | `1` | ID of an existing, accessible order |
-| method | string | yes | `"card"` | One of `cash_on_delivery`, `card`, `bank_transfer`, `qr_payment` |
+| method | string | yes | `"card"` | One of `cash_on_delivery`, `card`, `bank_transfer`, `qr_payment`, `payway`. `payway` is normally created through `POST /api/payway/checkout` |
 | amount | number | yes | `49.98` | At least `0`. Up to 12 integer digits and 2 decimals. Must equal the order's `total` |
 | transectionRef | string or null | no | `"TXN-12345"` | Max 255 characters. Field name is spelled `transectionRef` |
 
@@ -1703,6 +1703,9 @@ Status changes are made only through `PATCH /api/payment/{id}/status`, which req
 | status | string | `"pending"` | One of `pending`, `paid`, `failed`, `refunded` |
 | transectionRef | string or null | `"TXN-12345"` | |
 | paidAt | string or null | `null` | `null` until the payment becomes `paid`; set when the status moves to `paid` |
+| paywayTranId | string or null | `"PW1A2B3C4D5E6F7G8H9"` | PayWay transaction ID. `null` for non-PayWay payments |
+| paywayApv | string or null | `"619195"` | PayWay approval code once approved |
+| paywayStatus | string or null | `"APPROVED"` | Last status reported by PayWay: `PENDING`, `APPROVED`, `DECLINED`, `REFUNDED`, or `CANCELLED` |
 
 ### POST /api/payment
 
@@ -1838,6 +1841,96 @@ Example: `DELETE /api/payment/1`
 Error: `404` with message `Payment not found with id: 999`.
 
 Note: an order that still has payments cannot be deleted; the database foreign key rejects the delete and the API returns a server error (`500`).
+
+---
+
+## PayWay (ABA)
+
+PayWay is ABA Bank's hosted checkout. The API creates a `payway` payment for an order and returns signed form fields; the client submits those fields to PayWay, and PayWay shows the hosted checkout with the methods enabled on the merchant profile (card, ABA PAY, KHQR, wallets).
+
+Enable it with `PAYWAY_MERCHANT_ID` and `PAYWAY_API_KEY` from your PayWay account. The sandbox base URL defaults to `https://checkout-sandbox.payway.com.kh`; set `PAYWAY_BASE_URL=https://checkout.payway.com.kh` for production. Register `PAYWAY_RETURN_URL` (a public URL) in your PayWay merchant profile so PayWay can POST updates to `/api/payway/callback`. PayWay must also whitelist the domain/IP that calls it.
+
+### POST /api/payway/checkout
+
+Requires authentication. A `USER` can start checkout only for their own order; `ADMIN` can start it for any order. The order must be `pending`. Returns `201 Created` with the signed form.
+
+```json
+{ "orderId": 1 }
+```
+
+Response:
+
+```json
+{
+  "paymentId": 12,
+  "tranId": "PW1A2B3C4D5E6F7G8H9",
+  "amount": 49.98,
+  "currency": "USD",
+  "method": "POST",
+  "actionUrl": "https://checkout-sandbox.payway.com.kh/api/payment-gateway/v1/payments/purchase",
+  "scriptUrl": "https://checkout.payway.com.kh/plugins/checkout2-0.js",
+  "callbackUrl": "https://your-public-host/api/payway/callback",
+  "formFields": {
+    "req_time": "20260101120000",
+    "merchant_id": "ec000002",
+    "tran_id": "PW1A2B3C4D5E6F7G8H9",
+    "amount": "49.98",
+    "type": "purchase",
+    "payment_option": "",
+    "currency": "USD",
+    "return_params": "12",
+    "lifetime": "15",
+    "firstname": "Reth Chhaiya",
+    "email": "reth@example.com",
+    "phone": "012345678",
+    "hash": "...",
+    "view_type": "",
+    "payment_gate": "0"
+  }
+}
+```
+
+The client must submit `formFields` as a `POST` form to `actionUrl` (target `aba_webservice`). For the modal experience, load `scriptUrl` and call `AbaPayway.checkout()` from a classic (non-module) script; for hosted view, submit the form directly. The fields are signed with the merchant API key, so do not change them.
+
+Repeated calls for the same pending order reuse the existing pending `payway` payment and its `tran_id`.
+
+Errors:
+- `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
+- `400` with message `Order is not payable in status: paid`
+- `502` with message `PayWay is not configured: set PAYWAY_MERCHANT_ID and PAYWAY_API_KEY`
+
+### GET /api/payway/verify/{paymentId}
+
+Requires authentication. Calls PayWay's Check Transaction API for the payment's `tran_id`, reconciles the local payment, and returns the payment. Use this after checkout and for polling; it is the source of truth even when the callback is missed.
+
+When PayWay reports `APPROVED`, the payment moves to `paid`, stock is decremented, and the order becomes `paid` (same rules as `PATCH /api/payment/{id}/status`). `DECLINED`/`CANCELLED` becomes `failed`; `REFUNDED` becomes `refunded`; `PENDING` leaves the payment unchanged. The PayWay amount must equal the payment amount.
+
+Error: `502` with a PayWay error message when PayWay rejects the request.
+
+### POST /api/payway/callback
+
+Public. PayWay POSTs `application/json` here after checkout:
+
+```json
+{
+  "tran_id": "PW1A2B3C4D5E6F7G8H9",
+  "apv": "619195",
+  "status": "0",
+  "return_params": "12"
+}
+```
+
+The endpoint looks up the payment by `tran_id`, re-verifies it with PayWay, and reconciles it. It never trusts the callback body alone. Unknown `tran_id` values are ignored and still return `200 OK`. Register this URL as `PAYWAY_RETURN_URL` in your PayWay merchant profile; the URL must be publicly reachable and its domain whitelisted.
+
+### PayWay payment fields
+
+PayWay payments are created by `POST /api/payway/checkout` with `method` `payway`. The payment response gains:
+
+| Field | Type | Example | Notes |
+| --- | --- | --- | --- |
+| paywayTranId | string or null | `"PW1A2B3C4D5E6F7G8H9"` | PayWay transaction ID |
+| paywayApv | string or null | `"619195"` | PayWay approval code once approved |
+| paywayStatus | string or null | `"APPROVED"` | Last PayWay status (`PENDING`, `APPROVED`, `DECLINED`, `REFUNDED`, `CANCELLED`) |
 
 ---
 

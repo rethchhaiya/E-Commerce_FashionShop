@@ -28,6 +28,13 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-Administrator}
+      PAYWAY_BASE_URL: ${PAYWAY_BASE_URL:-https://checkout-sandbox.payway.com.kh}
+      PAYWAY_MERCHANT_ID: ${PAYWAY_MERCHANT_ID:-}
+      PAYWAY_API_KEY: ${PAYWAY_API_KEY:-}
+      PAYWAY_CURRENCY: ${PAYWAY_CURRENCY:-USD}
+      PAYWAY_RETURN_URL: ${PAYWAY_RETURN_URL:-}
+      PAYWAY_SCRIPT_URL: ${PAYWAY_SCRIPT_URL:-https://checkout.payway.com.kh/plugins/checkout2-0.js}
+      PAYWAY_LIFETIME_MINUTES: ${PAYWAY_LIFETIME_MINUTES:-15}
       SPRING_DOCKER_COMPOSE_ENABLED: "false"
     depends_on:
       postgres:

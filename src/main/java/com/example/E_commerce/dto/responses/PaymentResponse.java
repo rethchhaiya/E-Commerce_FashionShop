@@ -22,4 +22,7 @@ public class PaymentResponse {
     private PaymentStatus status;
     private String transectionRef;
     private LocalDateTime paidAt;
+    private String paywayTranId;
+    private String paywayApv;
+    private String paywayStatus;
 }

@@ -7,6 +7,8 @@ import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import com.example.E_commerce.models.Payment;
+import com.example.E_commerce.models.PaymentMethod;
+import com.example.E_commerce.models.PaymentStatus;
 
 public interface PaymentRepository extends JpaRepository<Payment, Long>{
 
@@ -19,6 +21,12 @@ public interface PaymentRepository extends JpaRepository<Payment, Long>{
 
     @EntityGraph(attributePaths = "order")
     List<Payment> findByOrder_IdIn(List<Long> orderIds);
+
+    @EntityGraph(attributePaths = "order")
+    Optional<Payment> findByPaywayTranId(String paywayTranId);
+
+    @EntityGraph(attributePaths = "order")
+    List<Payment> findByOrder_IdAndMethodAndStatusOrderByIdDesc(Long orderId, PaymentMethod method, PaymentStatus status);
 
     @Override
     @EntityGraph(attributePaths = "order")
