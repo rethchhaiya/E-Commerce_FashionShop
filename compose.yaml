@@ -35,6 +35,8 @@ services:
       PAYWAY_RETURN_URL: ${PAYWAY_RETURN_URL:-}
       PAYWAY_SCRIPT_URL: ${PAYWAY_SCRIPT_URL:-https://checkout.payway.com.kh/plugins/checkout2-0.js}
       PAYWAY_LIFETIME_MINUTES: ${PAYWAY_LIFETIME_MINUTES:-15}
+      PAYWAY_QR_IMAGE_TEMPLATE: ${PAYWAY_QR_IMAGE_TEMPLATE:-template3_color}
+      PAYWAY_QR_CALLBACK_URL: ${PAYWAY_QR_CALLBACK_URL:-}
       SPRING_DOCKER_COMPOSE_ENABLED: "false"
     depends_on:
       postgres:

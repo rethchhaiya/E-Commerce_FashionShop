@@ -1,6 +1,7 @@
 package com.example.E_commerce.services;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -13,7 +14,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import com.example.E_commerce.dto.requests.PayWayCallbackRequest;
+import com.example.E_commerce.dto.requests.PayWayQrCallbackRequest;
 import com.example.E_commerce.dto.responses.PayWayCheckoutResponse;
+import com.example.E_commerce.dto.responses.PayWayQrResponse;
 import com.example.E_commerce.dto.responses.PaymentResponse;
 import com.example.E_commerce.exception.InvalidOrderRequestException;
 import com.example.E_commerce.exception.InvalidPaymentAmountException;
@@ -29,6 +32,7 @@ import com.example.E_commerce.models.PaymentStatus;
 import com.example.E_commerce.payway.PayWayClient;
 import com.example.E_commerce.payway.PayWayProperties;
 import com.example.E_commerce.payway.dto.PayWayCheckTransactionResponse;
+import com.example.E_commerce.payway.dto.PayWayGenerateQrResponse;
 import com.example.E_commerce.repository.OrderRepository;
 import com.example.E_commerce.repository.PaymentRepository;
 
@@ -88,6 +92,46 @@ public class PayWayService {
     }
 
     @Transactional
+    public PayWayQrResponse createQr(Long orderId){
+        requireConfigured();
+
+        Order order = paymentService.requireAccessibleOrder(orderId);
+
+        if(order.getStatus() != OrderStatus.pending){
+            throw new InvalidOrderRequestException("Order is not payable in status: " + order.getStatus());
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        Optional<Payment> reusable = findReusableQrPayment(orderId, now);
+
+        if(reusable.isPresent()){
+            Payment existing = reusable.get();
+            validateAmount(order, existing.getAmount());
+            return toQrResponse(existing);
+        }
+
+        Payment payment = createPayment(order);
+        validateAmount(order, payment.getAmount());
+
+        Map<String,Object> request = client.buildQrRequest(
+            payment.getPaywayTranId(), payment.getAmount(), order.getCustomer(), payment.getId());
+
+        PayWayGenerateQrResponse response = client.generateQr(request);
+        validateQrResponse(payment, response);
+
+        payment.setPaywayQrString(response.qrString());
+        payment.setPaywayQrImage(response.qrImage());
+        payment.setPaywayQrDeeplink(response.abapayDeeplink());
+        payment.setPaywayQrAppStore(response.appStore());
+        payment.setPaywayQrPlayStore(response.playStore());
+        payment.setPaywayQrExpiresAt(now.plusMinutes(qrLifetimeMinutes()));
+
+        Payment saved = paymentRepository.save(payment);
+
+        return toQrResponse(saved);
+    }
+
+    @Transactional
     public PaymentResponse verify(Long paymentId){
         requireConfigured();
 
@@ -112,6 +156,61 @@ public class PayWayService {
         }
 
         reconcile(payment.get());
+    }
+
+    @Transactional
+    public void handleQrCallback(PayWayQrCallbackRequest request, Long paymentId){
+        requireConfigured();
+
+        Payment payment = resolveQrCallbackPayment(request, paymentId);
+
+        if(payment == null){
+            log.warn("Ignoring PayWay QR callback for unknown payment (paymentId={}, merchantRef={})",
+                     paymentId, request == null ? null : request.getMerchantRef());
+            return;
+        }
+
+        reconcile(payment);
+    }
+
+    private Payment resolveQrCallbackPayment(PayWayQrCallbackRequest request, Long paymentId){
+        Long id = paymentId;
+
+        if(id == null && request != null && StringUtils.hasText(request.getReturnParams())){
+            id = parseLong(request.getReturnParams());
+        }
+
+        if(id != null){
+            Optional<Payment> byId = paymentRepository.findById(id);
+
+            if(byId.isPresent()){
+                return byId.get();
+            }
+        }
+
+        if(request != null){
+            if(StringUtils.hasText(request.getMerchantRef())){
+                Optional<Payment> byReference = paymentRepository.findByPaywayTranId(request.getMerchantRef());
+
+                if(byReference.isPresent()){
+                    return byReference.get();
+                }
+            }
+
+            if(StringUtils.hasText(request.getTransactionId())){
+                return paymentRepository.findByPaywayTranId(request.getTransactionId()).orElse(null);
+            }
+        }
+
+        return null;
+    }
+
+    private static Long parseLong(String value){
+        try {
+            return Long.valueOf(value.trim());
+        } catch(NumberFormatException exception){
+            return null;
+        }
     }
 
     private PaymentResponse reconcile(Payment payment){
@@ -198,6 +297,58 @@ public class PayWayService {
         return payments.stream()
                        .filter(payment -> StringUtils.hasText(payment.getPaywayTranId()))
                        .findFirst();
+    }
+
+    private Optional<Payment> findReusableQrPayment(Long orderId, LocalDateTime now){
+        return paymentRepository.findByOrder_IdAndMethodAndStatusOrderByIdDesc(
+            orderId, PaymentMethod.payway, PaymentStatus.pending)
+            .stream()
+            .filter(payment -> StringUtils.hasText(payment.getPaywayQrString()))
+            .filter(payment -> payment.getPaywayQrExpiresAt() != null && payment.getPaywayQrExpiresAt().isAfter(now))
+            .findFirst();
+    }
+
+    private PayWayQrResponse toQrResponse(Payment payment){
+        return new PayWayQrResponse(
+            payment.getId(),
+            payment.getPaywayTranId(),
+            payment.getAmount(),
+            properties.getCurrency(),
+            payment.getPaywayQrString(),
+            payment.getPaywayQrImage(),
+            payment.getPaywayQrDeeplink(),
+            payment.getPaywayQrAppStore(),
+            payment.getPaywayQrPlayStore(),
+            payment.getPaywayQrExpiresAt());
+    }
+
+    private void validateAmount(Order order, BigDecimal amount){
+        if(amount == null || amount.compareTo(order.getTotal()) != 0){
+            throw new InvalidPaymentAmountException(
+                "Payment amount must equal the order total: expected " + order.getTotal().toPlainString()
+                + ", got " + (amount == null ? "null" : amount.toPlainString()));
+        }
+    }
+
+    private void validateQrResponse(Payment payment, PayWayGenerateQrResponse response){
+        if(!StringUtils.hasText(response.qrString())){
+            throw new PayWayException("PayWay QR response is missing qrString");
+        }
+
+        if(response.amount() != null && response.amount().compareTo(payment.getAmount()) != 0){
+            throw new InvalidPaymentAmountException(
+                "PayWay QR amount does not match the payment: expected " + payment.getAmount().toPlainString()
+                + ", got " + response.amount().toPlainString());
+        }
+
+        if(StringUtils.hasText(response.currency()) && !response.currency().equalsIgnoreCase(properties.getCurrency())){
+            throw new PayWayException("PayWay QR currency does not match: expected " + properties.getCurrency()
+                                      + ", got " + response.currency());
+        }
+    }
+
+    private int qrLifetimeMinutes(){
+        return Math.max(3, properties.getLifetimeMinutes());
     }
 
     private Payment createPayment(Order order){

@@ -5,29 +5,38 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.example.E_commerce.dto.responses.PayWayQrResponse;
 import com.example.E_commerce.dto.responses.PaymentResponse;
+import com.example.E_commerce.exception.InvalidOrderRequestException;
 import com.example.E_commerce.exception.InvalidPaymentAmountException;
 import com.example.E_commerce.mappers.PaymentMapper;
 import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.Order;
+import com.example.E_commerce.models.OrderStatus;
 import com.example.E_commerce.models.Payment;
 import com.example.E_commerce.models.PaymentMethod;
 import com.example.E_commerce.models.PaymentStatus;
 import com.example.E_commerce.payway.PayWayClient;
 import com.example.E_commerce.payway.PayWayProperties;
 import com.example.E_commerce.payway.dto.PayWayCheckTransactionResponse;
+import com.example.E_commerce.payway.dto.PayWayGenerateQrResponse;
 import com.example.E_commerce.repository.OrderRepository;
 import com.example.E_commerce.repository.PaymentRepository;
 
@@ -68,6 +77,7 @@ class PayWayServiceTest {
         order.setId(1L);
         order.setCustomer(customer);
         order.setTotal(new BigDecimal("49.98"));
+        order.setStatus(OrderStatus.pending);
 
         payment = new Payment();
         payment.setId(10L);
@@ -156,6 +166,135 @@ class PayWayServiceTest {
 
         verify(paymentService, never()).applyStatus(any(), any(), any(), any(), any());
         assertThat(payment.getStatus()).isEqualTo(PaymentStatus.pending);
+    }
+
+    @Test
+    void createQrGeneratesAndCachesQr(){
+        when(paymentService.requireAccessibleOrder(1L)).thenReturn(order);
+        when(paymentRepository.findByOrder_IdAndMethodAndStatusOrderByIdDesc(
+            eq(1L), eq(PaymentMethod.payway), eq(PaymentStatus.pending))).thenReturn(List.of());
+        when(paymentRepository.save(any(Payment.class))).thenAnswer(invocation -> {
+            Payment saved = invocation.getArgument(0);
+
+            if(saved.getId() == null){
+                saved.setId(20L);
+            }
+
+            return saved;
+        });
+        when(client.buildQrRequest(any(), any(), any(), any())).thenReturn(Map.of("tran_id", "VR1"));
+        when(client.generateQr(any())).thenReturn(qrResponse(new BigDecimal("49.98")));
+
+        PayWayQrResponse response = payWayService.createQr(1L);
+
+        assertThat(response.getQrString()).isEqualTo("00020101");
+        assertThat(response.getQrImage()).startsWith("data:image/png;base64,");
+        assertThat(response.getAbapayDeeplink()).isEqualTo("abamobilebank://pay");
+        assertThat(response.getExpiresAt()).isAfter(LocalDateTime.now());
+
+        ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+        verify(paymentRepository, times(2)).save(captor.capture());
+        Payment saved = captor.getAllValues().get(1);
+
+        assertThat(saved.getPaywayQrString()).isEqualTo("00020101");
+        assertThat(saved.getPaywayQrImage()).startsWith("data:image/png;base64,");
+        assertThat(saved.getPaywayQrExpiresAt()).isAfter(LocalDateTime.now());
+    }
+
+    @Test
+    void createQrReusesCachedUnexpiredQr(){
+        Payment cached = new Payment();
+        cached.setId(30L);
+        cached.setOrder(order);
+        cached.setMethod(PaymentMethod.payway);
+        cached.setAmount(new BigDecimal("49.98"));
+        cached.setStatus(PaymentStatus.pending);
+        cached.setPaywayTranId("VR30");
+        cached.setPaywayQrString("cached-qr");
+        cached.setPaywayQrImage("cached-image");
+        cached.setPaywayQrExpiresAt(LocalDateTime.now().plusMinutes(10));
+
+        when(paymentService.requireAccessibleOrder(1L)).thenReturn(order);
+        when(paymentRepository.findByOrder_IdAndMethodAndStatusOrderByIdDesc(
+            eq(1L), eq(PaymentMethod.payway), eq(PaymentStatus.pending))).thenReturn(List.of(cached));
+
+        PayWayQrResponse response = payWayService.createQr(1L);
+
+        assertThat(response.getQrString()).isEqualTo("cached-qr");
+        verify(client, never()).generateQr(any());
+        verify(paymentRepository, never()).save(any(Payment.class));
+    }
+
+    @Test
+    void createQrCreatesNewPaymentWhenCachedQrExpired(){
+        Payment expired = new Payment();
+        expired.setId(30L);
+        expired.setOrder(order);
+        expired.setMethod(PaymentMethod.payway);
+        expired.setAmount(new BigDecimal("49.98"));
+        expired.setStatus(PaymentStatus.pending);
+        expired.setPaywayTranId("VR30");
+        expired.setPaywayQrString("expired-qr");
+        expired.setPaywayQrExpiresAt(LocalDateTime.now().minusMinutes(1));
+
+        when(paymentService.requireAccessibleOrder(1L)).thenReturn(order);
+        when(paymentRepository.findByOrder_IdAndMethodAndStatusOrderByIdDesc(
+            eq(1L), eq(PaymentMethod.payway), eq(PaymentStatus.pending))).thenReturn(List.of(expired));
+        when(paymentRepository.save(any(Payment.class))).thenAnswer(invocation -> {
+            Payment saved = invocation.getArgument(0);
+
+            if(saved.getId() == null){
+                saved.setId(40L);
+            }
+
+            return saved;
+        });
+        when(client.buildQrRequest(any(), any(), any(), any())).thenReturn(Map.of());
+        when(client.generateQr(any())).thenReturn(qrResponse(new BigDecimal("49.98")));
+
+        PayWayQrResponse response = payWayService.createQr(1L);
+
+        assertThat(response.getQrString()).isEqualTo("00020101");
+        assertThat(response.getPaymentId()).isEqualTo(40L);
+        verify(client).generateQr(any());
+    }
+
+    @Test
+    void createQrRejectsAmountThatDoesNotMatch(){
+        when(paymentService.requireAccessibleOrder(1L)).thenReturn(order);
+        when(paymentRepository.findByOrder_IdAndMethodAndStatusOrderByIdDesc(
+            eq(1L), eq(PaymentMethod.payway), eq(PaymentStatus.pending))).thenReturn(List.of());
+        when(paymentRepository.save(any(Payment.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(client.buildQrRequest(any(), any(), any(), any())).thenReturn(Map.of());
+        when(client.generateQr(any())).thenReturn(qrResponse(new BigDecimal("40.00")));
+
+        assertThatThrownBy(() -> payWayService.createQr(1L))
+            .isInstanceOf(InvalidPaymentAmountException.class)
+            .hasMessageContaining("does not match");
+    }
+
+    @Test
+    void createQrRejectsOrderThatIsNotPending(){
+        order.setStatus(OrderStatus.paid);
+        when(paymentService.requireAccessibleOrder(1L)).thenReturn(order);
+
+        assertThatThrownBy(() -> payWayService.createQr(1L))
+            .isInstanceOf(InvalidOrderRequestException.class)
+            .hasMessageContaining("not payable");
+
+        verify(client, never()).generateQr(any());
+    }
+
+    private PayWayGenerateQrResponse qrResponse(BigDecimal amount){
+        return new PayWayGenerateQrResponse(
+            new PayWayGenerateQrResponse.PayWayStatus("0", "Success", "trace"),
+            amount,
+            "USD",
+            "00020101",
+            "data:image/png;base64,AAA",
+            "abamobilebank://pay",
+            "https://apps.apple.com/aba",
+            "https://play.google.com/aba");
     }
 
     private PayWayCheckTransactionResponse response(String code, int statusCode, String status, BigDecimal total, String apv){

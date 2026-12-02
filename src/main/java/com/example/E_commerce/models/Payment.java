@@ -63,4 +63,22 @@ public class Payment {
 
     @Column(name = "payway_status", length = 30)
     private String paywayStatus;
+
+    @Column(name = "payway_qr_string", columnDefinition = "text")
+    private String paywayQrString;
+
+    @Column(name = "payway_qr_image", columnDefinition = "text")
+    private String paywayQrImage;
+
+    @Column(name = "payway_qr_deeplink", columnDefinition = "text")
+    private String paywayQrDeeplink;
+
+    @Column(name = "payway_qr_app_store", length = 255)
+    private String paywayQrAppStore;
+
+    @Column(name = "payway_qr_play_store", length = 255)
+    private String paywayQrPlayStore;
+
+    @Column(name = "payway_qr_expires_at")
+    private LocalDateTime paywayQrExpiresAt;
 }

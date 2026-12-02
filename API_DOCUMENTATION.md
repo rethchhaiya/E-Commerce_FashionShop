@@ -29,6 +29,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...
 
 - `POST /api/auth/register`
 - `POST /api/auth/login`
+- `POST /api/payway/callback`, `POST /api/payway/qr/callback`
 - `GET /api/product`, `GET /api/product/{id}`
 - `GET /api/product-variants`, `GET /api/product-variants/{id}`
 - `GET /api/category`, `GET /api/category/{id}`
@@ -1846,7 +1847,7 @@ Note: an order that still has payments cannot be deleted; the database foreign k
 
 ## PayWay (ABA)
 
-PayWay is ABA Bank's hosted checkout. The API creates a `payway` payment for an order and returns signed form fields; the client submits those fields to PayWay, and PayWay shows the hosted checkout with the methods enabled on the merchant profile (card, ABA PAY, KHQR, wallets).
+PayWay is ABA Bank's hosted checkout. The API creates a `payway` payment for an order and returns signed form fields; the client submits those fields to PayWay, and PayWay shows the hosted checkout with the methods enabled on the merchant profile (card, ABA PAY, KHQR, wallets). It can also generate a KHQR token directly with PayWay's QR API, for clients that want to render the QR themselves.
 
 Enable it with `PAYWAY_MERCHANT_ID` and `PAYWAY_API_KEY` from your PayWay account. The sandbox base URL defaults to `https://checkout-sandbox.payway.com.kh`; set `PAYWAY_BASE_URL=https://checkout.payway.com.kh` for production. Register `PAYWAY_RETURN_URL` (a public URL) in your PayWay merchant profile so PayWay can POST updates to `/api/payway/callback`. PayWay must also whitelist the domain/IP that calls it.
 
@@ -1899,6 +1900,41 @@ Errors:
 - `400` with message `Order is not payable in status: paid`
 - `502` with message `PayWay is not configured: set PAYWAY_MERCHANT_ID and PAYWAY_API_KEY`
 
+### POST /api/payway/qr
+
+Requires authentication. Generates a KHQR token for an order with PayWay's QR API. A `USER` can start it only for their own order; `ADMIN` can start it for any order. The order must be `pending`. Returns `201 Created` with the QR data.
+
+```json
+{ "orderId": 1 }
+```
+
+Response:
+
+```json
+{
+  "paymentId": 12,
+  "tranId": "PW1A2B3C4D5E6F7G8H9",
+  "amount": 49.98,
+  "currency": "USD",
+  "qrString": "00020101021229...",
+  "qrImage": "data:image/png;base64,...",
+  "abapayDeeplink": "abamobilebank://ababank.com?...",
+  "appStore": "https://apps.apple.com/...",
+  "playStore": "https://play.google.com/...",
+  "expiresAt": "2026-01-01T12:15:00"
+}
+```
+
+The QR is cached on the payment. Repeated calls for the same order return the cached QR while it is unexpired, so the PayWay `tran_id` is not used for a second generation (PayWay rejects duplicate transaction ids). Once expired, a new pending payment and `tran_id` are created.
+
+Errors:
+- `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
+- `400` with message `Order is not payable in status: paid`
+- `400` with message `PayWay QR amount does not match the payment`
+- `502` with a PayWay error message (not configured or QR generation failed)
+
+Note: the QR service must be enabled on the PayWay merchant profile, and the callback domain must be whitelisted.
+
 ### GET /api/payway/verify/{paymentId}
 
 Requires authentication. Calls PayWay's Check Transaction API for the payment's `tran_id`, reconciles the local payment, and returns the payment. Use this after checkout and for polling; it is the source of truth even when the callback is missed.
@@ -1922,6 +1958,26 @@ Public. PayWay POSTs `application/json` here after checkout:
 
 The endpoint looks up the payment by `tran_id`, re-verifies it with PayWay, and reconciles it. It never trusts the callback body alone. Unknown `tran_id` values are ignored and still return `200 OK`. Register this URL as `PAYWAY_RETURN_URL` in your PayWay merchant profile; the URL must be publicly reachable and its domain whitelisted.
 
+### POST /api/payway/qr/callback
+
+Public. PayWay posts KHQR payment events here:
+
+```json
+{
+  "transaction_id": "3309DCD5BCB94CBD820046CE3",
+  "merchant_ref": "3309DCD5BCB94CBD820046CE3",
+  "payment_status_code": 0,
+  "payment_status": "APPROVED",
+  "original_amount": 49.98,
+  "original_currency": "USD",
+  "payment_amount": 49.98,
+  "payment_currency": "USD",
+  "apv": "341136"
+}
+```
+
+The endpoint resolves the payment by the `paymentId` query parameter (embedded in the per-payment `callback_url`), then by `return_params`, then by `merchant_ref` / `transaction_id`. It re-verifies the payment with PayWay and reconciles it, so the body alone is never trusted. Unknown references are ignored and still return `200 OK`. Configure the merchant-level webhook URL in PayWay or rely on the per-transaction `callback_url`; the URL must be public HTTPS and its domain whitelisted.
+
 ### PayWay payment fields
 
 PayWay payments are created by `POST /api/payway/checkout` with `method` `payway`. The payment response gains:
@@ -1931,6 +1987,10 @@ PayWay payments are created by `POST /api/payway/checkout` with `method` `payway
 | paywayTranId | string or null | `"PW1A2B3C4D5E6F7G8H9"` | PayWay transaction ID |
 | paywayApv | string or null | `"619195"` | PayWay approval code once approved |
 | paywayStatus | string or null | `"APPROVED"` | Last PayWay status (`PENDING`, `APPROVED`, `DECLINED`, `REFUNDED`, `CANCELLED`) |
+| paywayQrString | string or null | `"00020101021229..."` | KHQR content returned by the QR API |
+| paywayQrImage | string or null | `"data:image/png;base64,..."` | KHQR image returned by the QR API |
+| paywayQrDeeplink | string or null | `"abamobilebank://..."` | ABA Mobile deeplink for the QR |
+| paywayQrExpiresAt | datetime or null | `"2026-01-01T12:15:00"` | When the cached QR expires |
 
 ---
 

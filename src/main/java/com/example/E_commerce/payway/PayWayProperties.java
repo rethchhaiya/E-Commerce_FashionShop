@@ -19,4 +19,6 @@ public class PayWayProperties {
     private String returnUrl = "";
     private String scriptUrl = "https://checkout.payway.com.kh/plugins/checkout2-0.js";
     private int lifetimeMinutes = 15;
+    private String qrImageTemplate = "template3_color";
+    private String qrCallbackUrl = "";
 }
