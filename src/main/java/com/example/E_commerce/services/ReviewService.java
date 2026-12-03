@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.example.E_commerce.dto.requests.ReviewRequest;
 import com.example.E_commerce.dto.responses.ReviewResponse;
 import com.example.E_commerce.exception.DuplicateResourceException;
+import com.example.E_commerce.exception.InvalidReviewException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
 import com.example.E_commerce.mappers.ReviewMapper;
 import com.example.E_commerce.models.Customer;
@@ -78,7 +79,7 @@ public class ReviewService {
         requireOwnerOrAdmin(current, review);
 
         if (!review.getProductId().equals(request.getProductId())) {
-            throw new IllegalArgumentException("productId cannot be changed");
+            throw new InvalidReviewException("productId cannot be changed");
         }
 
         review.setRating(request.getRating());
