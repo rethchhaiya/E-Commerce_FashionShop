@@ -16,6 +16,8 @@ import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -31,12 +33,15 @@ import com.example.E_commerce.models.Category;
 import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.InventoryReason;
 import com.example.E_commerce.models.InventoryTransaction;
+import com.example.E_commerce.models.OrderStatus;
 import com.example.E_commerce.models.Product;
 import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.models.Role;
 import com.example.E_commerce.repository.CategoryRepository;
 import com.example.E_commerce.repository.CustomerRepository;
 import com.example.E_commerce.repository.InventoryTransactionRepository;
+import com.example.E_commerce.repository.OrderItemRepository;
+import com.example.E_commerce.repository.OrderRepository;
 import com.example.E_commerce.repository.ProductRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
 import com.jayway.jsonpath.JsonPath;
@@ -66,6 +71,12 @@ class SecurityIntegrationTest {
 
     @Autowired
     private InventoryTransactionRepository inventoryTransactionRepository;
+
+    @Autowired
+    private OrderRepository orderRepository;
+
+    @Autowired
+    private OrderItemRepository orderItemRepository;
 
     private Customer user;
     private Customer other;
@@ -431,6 +442,146 @@ class SecurityIntegrationTest {
             .andExpect(jsonPath("$.total").value(59.97));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"paid", "shipped", "delivered", "cancelled", "refunded"})
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void rejectsOrderItemMutationsWhenOrderIsNotPending(OrderStatus status) throws Exception {
+        ProductVariant variant = createVariant(20);
+        Long orderId = createOrderWithItem(variant.getId(), 2);
+        setOrderStatus(orderId, status);
+
+        Long itemId = firstItemId(orderId);
+        ProductVariant extra = createVariant(20);
+        BigDecimal totalBefore = orderTotal(orderId);
+        int itemCountBefore = orderItemRepository.findByOrderId(orderId).size();
+
+        mockMvc.perform(post("/api/order-items")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderItemJson(orderId, extra.getId(), 100)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Order items can only be modified while the order is pending"));
+
+        mockMvc.perform(put("/api/order-items/" + itemId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderItemJson(orderId, variant.getId(), 5)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Order items can only be modified while the order is pending"));
+
+        mockMvc.perform(delete("/api/order-items/" + itemId))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Order items can only be modified while the order is pending"));
+
+        assertThat(orderTotal(orderId)).isEqualByComparingTo(totalBefore);
+        assertThat(orderItemRepository.findByOrderId(orderId)).hasSize(itemCountBefore);
+        assertThat(productVariantRepository.findById(extra.getId()).orElseThrow().getStockQuantity()).isEqualTo(20);
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(20);
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void rejectsMovingOrderItemBetweenPendingAndNonPendingOrders() throws Exception {
+        ProductVariant sourceVariant = createVariant(20);
+        Long sourceOrderId = createOrderWithItem(sourceVariant.getId(), 1);
+        Long itemId = firstItemId(sourceOrderId);
+
+        ProductVariant targetVariant = createVariant(20);
+        Long targetOrderId = createOrderWithItem(targetVariant.getId(), 1);
+
+        setOrderStatus(targetOrderId, OrderStatus.paid);
+
+        mockMvc.perform(put("/api/order-items/" + itemId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderItemJson(targetOrderId, targetVariant.getId(), 1)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Order items can only be modified while the order is pending"));
+
+        assertThat(orderItemRepository.findById(itemId).orElseThrow().getOrderId()).isEqualTo(sourceOrderId);
+
+        setOrderStatus(sourceOrderId, OrderStatus.paid);
+        setOrderStatus(targetOrderId, OrderStatus.pending);
+
+        mockMvc.perform(put("/api/order-items/" + itemId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderItemJson(targetOrderId, targetVariant.getId(), 1)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Order items can only be modified while the order is pending"));
+
+        assertThat(orderItemRepository.findById(itemId).orElseThrow().getOrderId()).isEqualTo(sourceOrderId);
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void allowsOrderItemMutationsOnPendingOrderAndRecalculatesTotals() throws Exception {
+        ProductVariant variant = createVariant(20);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+
+        ProductVariant extra = createVariant(20);
+
+        MvcResult created = mockMvc.perform(post("/api/order-items")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderItemJson(orderId, extra.getId(), 2)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.orderId").value(orderId))
+            .andExpect(jsonPath("$.quantity").value(2))
+            .andReturn();
+
+        Number itemId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+        assertThat(orderTotal(orderId)).isEqualByComparingTo("59.97");
+
+        mockMvc.perform(put("/api/order-items/" + itemId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderItemJson(orderId, extra.getId(), 3)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.quantity").value(3));
+
+        assertThat(orderTotal(orderId)).isEqualByComparingTo("79.96");
+
+        mockMvc.perform(delete("/api/order-items/" + itemId))
+            .andExpect(status().isOk());
+
+        assertThat(orderTotal(orderId)).isEqualByComparingTo("19.99");
+        assertThat(orderItemRepository.findByOrderId(orderId)).hasSize(1);
+        assertThat(productVariantRepository.findById(extra.getId()).orElseThrow().getStockQuantity()).isEqualTo(20);
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(20);
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void cannotAddItemsToPaidOrderAfterPayment() throws Exception {
+        ProductVariant variant = createVariant(100);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+
+        MvcResult paymentCreated = mockMvc.perform(post("/api/payment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(paymentJson(orderId, "19.99")))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number paymentId = JsonPath.read(paymentCreated.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isOk());
+
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(99);
+        BigDecimal totalBefore = orderTotal(orderId);
+
+        ProductVariant extra = createVariant(50);
+
+        mockMvc.perform(post("/api/order-items")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderItemJson(orderId, extra.getId(), 100)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Order items can only be modified while the order is pending"));
+
+        assertThat(productVariantRepository.findById(extra.getId()).orElseThrow().getStockQuantity()).isEqualTo(50);
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(99);
+        assertThat(orderTotal(orderId)).isEqualByComparingTo(totalBefore);
+        assertThat(orderItemRepository.findByOrderId(orderId)).hasSize(1);
+    }
+
     @Test
     @WithMockUser(username = "user@test.local", roles = "USER")
     void userCannotUpdateOrDeleteProductVariant() throws Exception {
@@ -506,6 +657,40 @@ class SecurityIntegrationTest {
         mockMvc.perform(get("/api/product-variants/" + variant.getId()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.id").value(variant.getId()));
+    }
+
+    private Long createOrderWithItem(Long variantId, int quantity) throws Exception {
+        MvcResult created = mockMvc.perform(post("/api/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderWithItemsJson(user.getId(), variantId, quantity)))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+        return orderId.longValue();
+    }
+
+    private String orderItemJson(Long orderId, Long variantId, int quantity){
+        return "{" +
+            "\"orderId\":" + orderId + "," +
+            "\"variantId\":" + variantId + "," +
+            "\"quantity\":" + quantity +
+        "}";
+    }
+
+    private void setOrderStatus(Long orderId, OrderStatus status){
+        var order = orderRepository.findById(orderId).orElseThrow();
+        order.setStatus(status);
+        order.setStockApplied(status == OrderStatus.paid || status == OrderStatus.shipped || status == OrderStatus.delivered);
+        orderRepository.saveAndFlush(order);
+    }
+
+    private Long firstItemId(Long orderId){
+        return orderItemRepository.findByOrderId(orderId).get(0).getId();
+    }
+
+    private BigDecimal orderTotal(Long orderId){
+        return orderRepository.findById(orderId).orElseThrow().getTotal();
     }
 
     private Customer createCustomer(String email, Role role){

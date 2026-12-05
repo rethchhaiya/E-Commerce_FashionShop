@@ -10,12 +10,14 @@ import com.example.E_commerce.dto.requests.OrderItemRequest;
 import com.example.E_commerce.dto.responses.OrderItemResponse;
 import com.example.E_commerce.exception.DuplicateResourceException;
 import com.example.E_commerce.exception.InsufficientStockException;
+import com.example.E_commerce.exception.InvalidOrderStateException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
 import com.example.E_commerce.mappers.OrderItemMapper;
 import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.InventoryReason;
 import com.example.E_commerce.models.Order;
 import com.example.E_commerce.models.OrderItem;
+import com.example.E_commerce.models.OrderStatus;
 import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
@@ -46,6 +48,7 @@ public class OrderItemService {
     @Transactional
     public OrderItemResponse create(OrderItemRequest request){
         Order order = getAccessibleOrder(request.getOrderId());
+        requirePending(order);
         ProductVariant variant = getVariant(request.getVariantId());
         validateStock(variant, request.getQuantity());
 
@@ -105,6 +108,8 @@ public class OrderItemService {
         OrderItem item = getAccessibleItem(id);
         Order previousOrder = getAccessibleOrder(item.getOrderId());
         Order newOrder = getAccessibleOrder(request.getOrderId());
+        requirePending(previousOrder);
+        requirePending(newOrder);
         ProductVariant variant = getVariant(request.getVariantId());
         boolean variantChanged = !item.getVariantId().equals(request.getVariantId());
 
@@ -150,6 +155,7 @@ public class OrderItemService {
     public void delete(Long id){
         OrderItem item = getAccessibleItem(id);
         Order order = getAccessibleOrder(item.getOrderId());
+        requirePending(order);
         Customer current = currentUserService.getCurrentCustomer();
         Long orderId = item.getOrderId();
 
@@ -188,6 +194,13 @@ public class OrderItemService {
             inventoryService.recordSale(newVariantId, delta, newOrder.getId(), createdBy, null);
         } else if(delta < 0){
             inventoryService.recordReturn(newVariantId, -delta, newOrder.getId(), createdBy, InventoryReason.returned, "Order item updated");
+        }
+    }
+
+    private void requirePending(Order order){
+        // TODO: add an admin-only adjustment/refund workflow for non-pending orders.
+        if(order.getStatus() != OrderStatus.pending){
+            throw new InvalidOrderStateException("Order items can only be modified while the order is pending");
         }
     }
 
