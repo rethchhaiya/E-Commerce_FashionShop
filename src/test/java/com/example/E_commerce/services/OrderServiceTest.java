@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
@@ -28,6 +29,7 @@ import com.example.E_commerce.dto.responses.OrderItemSummaryResponse;
 import com.example.E_commerce.dto.responses.OrderResponse;
 import com.example.E_commerce.exception.DuplicateResourceException;
 import com.example.E_commerce.exception.InsufficientStockException;
+import com.example.E_commerce.exception.InvalidOrderStateException;
 import com.example.E_commerce.mappers.OrderMapper;
 import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.Order;
@@ -222,6 +224,29 @@ class OrderServiceTest {
         assertThat(response.getCustomer().getId()).isEqualTo(2L);
         assertThat(response.getCustomer().getEmail()).isEqualTo("other@example.com");
         verify(orderTotalsService).recalculate(any(Order.class));
+    }
+
+    @Test
+    void updateRejectsNonPendingBeforeRecalculating(){
+        Customer admin = customer(9L, "Administrator", "admin@example.com", Role.ADMIN);
+        Customer oldOwner = customer(1L, "Reth Chhaiya", "reth@example.com", Role.USER);
+        Order order = order(10L, oldOwner);
+        order.setStatus(OrderStatus.paid);
+
+        when(orderRepository.findById(10L)).thenReturn(Optional.of(order));
+        when(currentUserService.getCurrentCustomer()).thenReturn(admin);
+        when(currentUserService.isAdmin(admin)).thenReturn(true);
+
+        OrderRequest request = request(2L);
+        request.setItems(null);
+
+        assertThatThrownBy(() -> orderService.update(10L, request))
+            .isInstanceOf(InvalidOrderStateException.class)
+            .hasMessage("Orders can only be updated while the order is pending");
+
+        assertThat(order.getShippingRecipientName()).isEqualTo("Reth Chhaiya");
+        assertThat(order.getShippingAddressLine()).isEqualTo("Street 1");
+        verifyNoInteractions(customerRepository, orderTotalsService);
     }
 
     @Test

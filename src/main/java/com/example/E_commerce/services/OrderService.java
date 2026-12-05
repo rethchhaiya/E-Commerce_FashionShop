@@ -150,6 +150,7 @@ public class OrderService {
         Order order = getAccessibleEntity(id);
         Customer current = currentUserService.getCurrentCustomer();
         requireAdminOrCustomer(current, request.getCustomerId());
+        requirePendingForUpdate(order);
         Customer customer = getCustomer(request.getCustomerId());
         validateShippingAddress(request.getCustomerId(), request.getShippingAddressId());
 
@@ -179,6 +180,13 @@ public class OrderService {
                 || paymentRepository.existsByOrder_Id(order.getId())
                 || shipmentRepository.existsByOrder_Id(order.getId())){
             throw new InvalidOrderStateException("Only pending orders without payments or shipments can be deleted. Cancel or refund the order instead.");
+        }
+    }
+
+    private void requirePendingForUpdate(Order order){
+        // TODO: add an admin-only adjustment workflow for non-pending orders.
+        if(order.getStatus() != OrderStatus.pending){
+            throw new InvalidOrderStateException("Orders can only be updated while the order is pending");
         }
     }
 

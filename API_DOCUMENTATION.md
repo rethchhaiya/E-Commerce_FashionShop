@@ -1134,7 +1134,7 @@ Error: `404` with message `Order not found with id: 999` (also when a `USER` req
 
 ### PUT /api/order/{id}
 
-Update the shipping fields of an order. A `USER` can update only their own orders and must keep their own `customerId`; `ADMIN` can update any order. `items` is create-only: send it empty or omit it. Customer-supplied `discount` values are ignored and an existing server-assigned discount is preserved. The server recomputes `subtotal` from the order's existing items and derives `total` from the existing `discount`, then refreshes `updatedAt`. Returns `200 OK` with the updated order.
+**Pending only.** Update the shipping fields of an order. A `USER` can update only their own orders and must keep their own `customerId`; `ADMIN` can update any order. Updates are allowed only while the order status is `pending`; this applies to admins too. Any other status returns `409` before any fields change or totals are recalculated. There is no admin adjustment workflow for non-pending orders yet. `items` is create-only: send it empty or omit it. Customer-supplied `discount` values are ignored and an existing server-assigned discount is preserved. The server recomputes `subtotal` from the order's existing items and derives `total` from the existing `discount`, then refreshes `updatedAt`. Returns `200 OK` with the updated order.
 
 Example: `PUT /api/order/1`
 
@@ -1188,11 +1188,12 @@ Response:
 }
 ```
 
-`createdAt` never changes; `status` is not modified by this endpoint. `updatedAt` is refreshed and `subtotal`/`total` are recomputed from the order's existing items and its existing server-assigned `discount` on every update. If the order has no items, `subtotal` becomes `0`; an order whose `subtotal` is greater than `0` must have a total greater than `0`. The response still includes the order's existing `items`. Sending a non-empty `items` returns `400`; use `/api/order-items` to change existing line items.
+`createdAt` never changes; `status` is not modified by this endpoint. Updates are rejected with `409` unless the order is `pending`. For pending orders, `updatedAt` is refreshed and `subtotal`/`total` are recomputed from the order's existing items and its existing server-assigned `discount` on every update. If the order has no items, `subtotal` becomes `0`; an order whose `subtotal` is greater than `0` must have a total greater than `0`. The response still includes the order's existing `items`. Sending a non-empty `items` returns `400`; use `/api/order-items` to change existing line items.
 
 Errors:
 - `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
 - `403` with message `Access denied` when a `USER` sends another customer's `customerId`
+- `409` with message `Orders can only be updated while the order is pending`
 - `404` with message `Customer not found`
 - `404` with message `Address not found with id: 999`
 - `400` with message `Order items can only be set when creating an order; use /api/order-items`

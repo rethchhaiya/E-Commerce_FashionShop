@@ -389,6 +389,148 @@ class SecurityIntegrationTest {
             .andExpect(jsonPath("$.total").value(59.97));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"paid", "shipped", "delivered", "cancelled", "refunded"})
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void rejectsOrderUpdateWhenOrderIsNotPending(OrderStatus status) throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+
+        Order before = orderRepository.findById(orderId).orElseThrow();
+        Long shippingAddressId = before.getShippingAddressId();
+        String recipient = before.getShippingRecipientName();
+        String phone = before.getShippingPhone();
+        String addressLine = before.getShippingAddressLine();
+        String city = before.getShippingCity();
+        String province = before.getShippingProvince();
+        BigDecimal total = before.getTotal();
+        BigDecimal discount = before.getDiscount();
+
+        setOrderStatus(orderId, status);
+
+        mockMvc.perform(put("/api/order/" + orderId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderUpdateJson(user.getId(), "Changed Recipient", "999999999",
+                    "Changed Street", "Changed City", "Changed Province")))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Orders can only be updated while the order is pending"));
+
+        Order after = orderRepository.findById(orderId).orElseThrow();
+        assertThat(after.getShippingAddressId()).isEqualTo(shippingAddressId);
+        assertThat(after.getShippingRecipientName()).isEqualTo(recipient);
+        assertThat(after.getShippingPhone()).isEqualTo(phone);
+        assertThat(after.getShippingAddressLine()).isEqualTo(addressLine);
+        assertThat(after.getShippingCity()).isEqualTo(city);
+        assertThat(after.getShippingProvince()).isEqualTo(province);
+        assertThat(after.getTotal()).isEqualByComparingTo(total);
+        assertThat(after.getDiscount()).isEqualByComparingTo(discount);
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void paidOrderCannotBeUpdatedWithChangedShipping() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Long paymentId = createPayment(orderId, "19.99");
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isOk());
+
+        Order before = orderRepository.findById(orderId).orElseThrow();
+        String recipient = before.getShippingRecipientName();
+        String addressLine = before.getShippingAddressLine();
+        BigDecimal total = before.getTotal();
+        BigDecimal discount = before.getDiscount();
+
+        mockMvc.perform(put("/api/order/" + orderId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderUpdateJson(user.getId(), "Changed Recipient", "999999999",
+                    "Changed Street", "Changed City", "Changed Province")))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Orders can only be updated while the order is pending"));
+
+        Order after = orderRepository.findById(orderId).orElseThrow();
+        assertThat(after.getShippingRecipientName()).isEqualTo(recipient);
+        assertThat(after.getShippingAddressLine()).isEqualTo(addressLine);
+        assertThat(after.getTotal()).isEqualByComparingTo(total);
+        assertThat(after.getDiscount()).isEqualByComparingTo(discount);
+        assertThat(after.getStatus()).isEqualTo(OrderStatus.paid);
+        assertThat(paymentRepository.findById(paymentId).orElseThrow().getAmount()).isEqualByComparingTo("19.99");
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void pendingOrderCanStillBeUpdatedAndRecalculatesTotals() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 3);
+
+        mockMvc.perform(put("/api/order/" + orderId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderUpdateJson(user.getId(), "Changed Recipient", "999999999",
+                    "Changed Street", "Changed City", "Changed Province")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.shippingRecipientName").value("Changed Recipient"))
+            .andExpect(jsonPath("$.shippingAddressLine").value("Changed Street"))
+            .andExpect(jsonPath("$.subtotal").value(59.97))
+            .andExpect(jsonPath("$.discount").value(0))
+            .andExpect(jsonPath("$.total").value(59.97));
+
+        Order after = orderRepository.findById(orderId).orElseThrow();
+        assertThat(after.getShippingRecipientName()).isEqualTo("Changed Recipient");
+        assertThat(after.getShippingAddressLine()).isEqualTo("Changed Street");
+        assertThat(after.getSubtotal()).isEqualByComparingTo("59.97");
+        assertThat(after.getDiscount()).isEqualByComparingTo("0");
+        assertThat(after.getTotal()).isEqualByComparingTo("59.97");
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void userCannotUpdateAnotherCustomersOrder() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderFor(other, variant.getId(), 1);
+
+        Order before = orderRepository.findById(orderId).orElseThrow();
+        String recipient = before.getShippingRecipientName();
+        BigDecimal total = before.getTotal();
+
+        mockMvc.perform(put("/api/order/" + orderId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderUpdateJson(other.getId(), "Changed Recipient", "999999999",
+                    "Changed Street", "Changed City", "Changed Province")))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.message").value(containsString("Order not found")));
+
+        Order after = orderRepository.findById(orderId).orElseThrow();
+        assertThat(after.getShippingRecipientName()).isEqualTo(recipient);
+        assertThat(after.getTotal()).isEqualByComparingTo(total);
+    }
+
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void adminCannotUpdateNonPendingOrder() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        setOrderStatus(orderId, OrderStatus.paid);
+
+        Order before = orderRepository.findById(orderId).orElseThrow();
+        String recipient = before.getShippingRecipientName();
+        BigDecimal total = before.getTotal();
+
+        mockMvc.perform(put("/api/order/" + orderId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderUpdateJson(user.getId(), "Changed Recipient", "999999999",
+                    "Changed Street", "Changed City", "Changed Province")))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Orders can only be updated while the order is pending"));
+
+        Order after = orderRepository.findById(orderId).orElseThrow();
+        assertThat(after.getShippingRecipientName()).isEqualTo(recipient);
+        assertThat(after.getTotal()).isEqualByComparingTo(total);
+    }
+
     @Test
     @WithMockUser(username = "user@test.local", roles = "USER")
     void orderUpdateIgnoresClientDiscount() throws Exception {
@@ -1200,6 +1342,18 @@ class SecurityIntegrationTest {
     private String orderJson(Long customerId){
         ProductVariant variant = createVariant(10);
         return orderWithItemsJson(customerId, variant.getId(), 1);
+    }
+
+    private String orderUpdateJson(Long customerId, String recipient, String phone, String addressLine,
+                                   String city, String province){
+        return "{" +
+            "\"customerId\":" + customerId + "," +
+            "\"shippingRecipientName\":\"" + recipient + "\"," +
+            "\"shippingPhone\":\"" + phone + "\"," +
+            "\"shippingAddressLine\":\"" + addressLine + "\"," +
+            "\"shippingCity\":\"" + city + "\"," +
+            "\"shippingProvince\":\"" + province + "\"" +
+        "}";
     }
 
     private String orderWithItemsJson(Long customerId, Long variantId, int quantity){
