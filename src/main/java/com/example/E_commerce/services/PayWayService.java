@@ -19,6 +19,7 @@ import com.example.E_commerce.dto.responses.PayWayCheckoutResponse;
 import com.example.E_commerce.dto.responses.PayWayQrResponse;
 import com.example.E_commerce.dto.responses.PaymentResponse;
 import com.example.E_commerce.exception.InvalidOrderRequestException;
+import com.example.E_commerce.exception.InvalidOrderStateException;
 import com.example.E_commerce.exception.InvalidPaymentAmountException;
 import com.example.E_commerce.exception.InvalidPaymentStatusException;
 import com.example.E_commerce.exception.PayWayException;
@@ -271,6 +272,10 @@ public class PayWayService {
         }catch(InvalidPaymentStatusException exception){
             log.warn("Ignoring PayWay status {} for payment {} in state {}",
                      data.paymentStatus(), payment.getId(), payment.getStatus());
+            return paymentMapper.toResponse(payment);
+        }catch(InvalidOrderStateException exception){
+            log.warn("Ignoring PayWay status {} for payment {} because order {} is not payable: {}",
+                     data.paymentStatus(), payment.getId(), order.getId(), exception.getMessage());
             return paymentMapper.toResponse(payment);
         }
     }

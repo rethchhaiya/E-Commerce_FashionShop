@@ -51,6 +51,7 @@ public class PaymentService {
     @Transactional
     public PaymentResponse create(PaymentRequest request){
         Order order = getAccessibleOrder(request.getOrderId());
+        requirePendingOrder(order, "Payments can only be created for pending orders");
         validateAmount(order, request.getAmount());
 
         Payment payment = new Payment();
@@ -130,6 +131,10 @@ public class PaymentService {
 
     public PaymentResponse applyStatus(Payment payment, Order order, PaymentStatus next, String transectionRef, Long createdBy){
         PaymentStatus current = payment.getStatus();
+
+        if(next == PaymentStatus.paid && current != PaymentStatus.paid){
+            requirePendingOrder(order, "Payment can only be marked paid while the order is pending");
+        }
 
         if(!isValidTransition(current, next)){
             throw new InvalidPaymentStatusException("Cannot change payment status from " + current + " to " + next);
@@ -229,6 +234,12 @@ public class PaymentService {
             throw new InvalidPaymentAmountException(
                 "Payment amount must equal the order total: expected " + order.getTotal().toPlainString()
                 + ", got " + (amount == null ? "null" : amount.toPlainString()));
+        }
+    }
+
+    private void requirePendingOrder(Order order, String message){
+        if(order.getStatus() != OrderStatus.pending){
+            throw new InvalidOrderStateException(message);
         }
     }
 

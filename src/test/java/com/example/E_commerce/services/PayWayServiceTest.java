@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
@@ -37,8 +38,10 @@ import com.example.E_commerce.payway.PayWayClient;
 import com.example.E_commerce.payway.PayWayProperties;
 import com.example.E_commerce.payway.dto.PayWayCheckTransactionResponse;
 import com.example.E_commerce.payway.dto.PayWayGenerateQrResponse;
+import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
 import com.example.E_commerce.repository.PaymentRepository;
+import com.example.E_commerce.security.CurrentUserService;
 
 @ExtendWith(MockitoExtension.class)
 class PayWayServiceTest {
@@ -54,6 +57,15 @@ class PayWayServiceTest {
 
     @Mock
     private PaymentService paymentService;
+
+    @Mock
+    private OrderItemRepository orderItemRepository;
+
+    @Mock
+    private InventoryService inventoryService;
+
+    @Mock
+    private CurrentUserService currentUserService;
 
     private PayWayService payWayService;
 
@@ -283,6 +295,38 @@ class PayWayServiceTest {
             .hasMessageContaining("not payable");
 
         verify(client, never()).generateQr(any());
+    }
+
+    @Test
+    void verifyApprovedForRefundedOrderDoesNotApplyStockOrChangeOrder(){
+        PaymentService realPaymentService = new PaymentService(paymentRepository, orderRepository,
+                                                               orderItemRepository, inventoryService,
+                                                               new PaymentMapper(), currentUserService);
+        PayWayProperties properties = new PayWayProperties();
+        properties.setMerchantId("ec000002");
+        properties.setApiKey("secret");
+        PayWayService service = new PayWayService(properties, client, paymentRepository, orderRepository,
+                                                  realPaymentService, new PaymentMapper());
+
+        order.setStatus(OrderStatus.refunded);
+        order.setStockApplied(false);
+        payment.setStatus(PaymentStatus.pending);
+
+        when(paymentRepository.findById(10L)).thenReturn(Optional.of(payment));
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(client.checkTransaction("PW123"))
+            .thenReturn(response("00", 0, "APPROVED", new BigDecimal("49.98"), "123456"));
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
+
+        PaymentResponse response = service.verify(10L);
+
+        assertThat(response.getStatus()).isEqualTo(PaymentStatus.pending);
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.pending);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.refunded);
+        assertThat(order.isStockApplied()).isFalse();
+        verifyNoInteractions(inventoryService);
     }
 
     private PayWayGenerateQrResponse qrResponse(BigDecimal amount){

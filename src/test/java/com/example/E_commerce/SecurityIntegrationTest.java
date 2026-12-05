@@ -34,6 +34,8 @@ import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.InventoryReason;
 import com.example.E_commerce.models.InventoryTransaction;
 import com.example.E_commerce.models.OrderStatus;
+import com.example.E_commerce.models.Payment;
+import com.example.E_commerce.models.PaymentMethod;
 import com.example.E_commerce.models.PaymentStatus;
 import com.example.E_commerce.models.Product;
 import com.example.E_commerce.models.ProductVariant;
@@ -690,6 +692,146 @@ class SecurityIntegrationTest {
 
     @Test
     @WithMockUser(username = "user@test.local", roles = "USER")
+    void refundedOrderCannotBePaidAgain() throws Exception {
+        ProductVariant variant = createVariant(100);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Long paymentId = createPayment(orderId, "19.99");
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isOk());
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"refunded\"}"))
+            .andExpect(status().isOk());
+
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(100);
+
+        mockMvc.perform(post("/api/payment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(paymentJson(orderId, "19.99")))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Payments can only be created for pending orders"));
+
+        Long secondPaymentId = insertPendingPayment(orderId, "19.99");
+
+        mockMvc.perform(patch("/api/payment/" + secondPaymentId + "/status")
+                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Payment can only be marked paid while the order is pending"));
+
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(100);
+        assertThat(orderRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(OrderStatus.refunded);
+        assertThat(paymentRepository.findById(secondPaymentId).orElseThrow().getStatus()).isEqualTo(PaymentStatus.pending);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"shipped", "delivered"})
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void cannotMarkPaymentPaidForShippedOrDeliveredOrder(OrderStatus status) throws Exception {
+        ProductVariant variant = createVariant(100);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Long paymentId = insertPendingPayment(orderId, "19.99");
+
+        setOrderStatus(orderId, status);
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Payment can only be marked paid while the order is pending"));
+
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(100);
+        assertThat(orderRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(status);
+        assertThat(paymentRepository.findById(paymentId).orElseThrow().getStatus()).isEqualTo(PaymentStatus.pending);
+    }
+
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void cannotMarkAnotherPaymentPaidForAlreadyPaidOrder() throws Exception {
+        ProductVariant variant = createVariant(100);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Long firstPaymentId = createPayment(orderId, "19.99");
+
+        mockMvc.perform(patch("/api/payment/" + firstPaymentId + "/status")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isOk());
+
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(99);
+
+        Long secondPaymentId = insertPendingPayment(orderId, "19.99");
+
+        mockMvc.perform(patch("/api/payment/" + secondPaymentId + "/status")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Payment can only be marked paid while the order is pending"));
+
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(99);
+        assertThat(orderRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(OrderStatus.paid);
+        assertThat(paymentRepository.findById(secondPaymentId).orElseThrow().getStatus()).isEqualTo(PaymentStatus.pending);
+    }
+
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void cancelledOrderCannotCreateOrMarkPaymentPaid() throws Exception {
+        ProductVariant variant = createVariant(100);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Long paymentId = insertPendingPayment(orderId, "19.99");
+
+        setOrderStatus(orderId, OrderStatus.cancelled);
+
+        mockMvc.perform(post("/api/payment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(paymentJson(orderId, "19.99")))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Payments can only be created for pending orders"));
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Payment can only be marked paid while the order is pending"));
+
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(100);
+        assertThat(orderRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(OrderStatus.cancelled);
+        assertThat(paymentRepository.findById(paymentId).orElseThrow().getStatus()).isEqualTo(PaymentStatus.pending);
+    }
+
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void pendingOrderCanBePaidAndStockAppliedOnce() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 2);
+        Long paymentId = createPayment(orderId, "39.98");
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("paid"));
+
+        assertThat(orderRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(OrderStatus.paid);
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(8);
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isOk());
+
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(8);
+        assertThat(inventoryTransactionRepository.findByOrderIdOrderByCreatedAtDesc(orderId)).hasSize(1);
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
     void userCannotUpdateOrDeleteProductVariant() throws Exception {
         ProductVariant variant = createVariant(10);
 
@@ -785,6 +927,16 @@ class SecurityIntegrationTest {
 
         Number paymentId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
         return paymentId.longValue();
+    }
+
+    private Long insertPendingPayment(Long orderId, String amount){
+        var order = orderRepository.findById(orderId).orElseThrow();
+        Payment payment = new Payment();
+        payment.setOrder(order);
+        payment.setMethod(PaymentMethod.card);
+        payment.setAmount(new BigDecimal(amount));
+        payment.setStatus(PaymentStatus.pending);
+        return paymentRepository.saveAndFlush(payment).getId();
     }
 
     private String orderItemJson(Long orderId, Long variantId, int quantity){
