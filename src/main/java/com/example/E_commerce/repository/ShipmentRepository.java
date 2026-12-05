@@ -17,6 +17,8 @@ public interface ShipmentRepository extends JpaRepository<Shipment, Long>{
     @EntityGraph(attributePaths = "order")
     List<Shipment> findByOrder_Id(Long orderId);
 
+    boolean existsByOrder_Id(Long orderId);
+
     @EntityGraph(attributePaths = "order")
     List<Shipment> findByOrder_IdIn(List<Long> orderIds);
 

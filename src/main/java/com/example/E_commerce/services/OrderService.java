@@ -22,6 +22,7 @@ import com.example.E_commerce.dto.responses.OrderResponse;
 import com.example.E_commerce.exception.DuplicateResourceException;
 import com.example.E_commerce.exception.InsufficientStockException;
 import com.example.E_commerce.exception.InvalidOrderRequestException;
+import com.example.E_commerce.exception.InvalidOrderStateException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
 import com.example.E_commerce.mappers.OrderMapper;
 import com.example.E_commerce.models.Address;
@@ -35,8 +36,10 @@ import com.example.E_commerce.repository.AddressRepository;
 import com.example.E_commerce.repository.CustomerRepository;
 import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
+import com.example.E_commerce.repository.PaymentRepository;
 import com.example.E_commerce.repository.ProductRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
+import com.example.E_commerce.repository.ShipmentRepository;
 import com.example.E_commerce.security.CurrentUserService;
 
 import jakarta.transaction.Transactional;
@@ -52,18 +55,22 @@ public class OrderService {
     private final ProductVariantRepository productVariantRepository;
     private final ProductRepository productRepository;
     private final OrderItemRepository orderItemRepository;
+    private final PaymentRepository paymentRepository;
+    private final ShipmentRepository shipmentRepository;
     private final InventoryService inventoryService;
     private final OrderMapper orderMapper;
     private final CurrentUserService currentUserService;
     private final OrderTotalsService orderTotalsService;
 
-    public OrderService(OrderRepository orderRepository, CustomerRepository customerRepository, AddressRepository addressRepository, ProductVariantRepository productVariantRepository, ProductRepository productRepository, OrderItemRepository orderItemRepository, InventoryService inventoryService, OrderMapper orderMapper, CurrentUserService currentUserService, OrderTotalsService orderTotalsService){
+    public OrderService(OrderRepository orderRepository, CustomerRepository customerRepository, AddressRepository addressRepository, ProductVariantRepository productVariantRepository, ProductRepository productRepository, OrderItemRepository orderItemRepository, PaymentRepository paymentRepository, ShipmentRepository shipmentRepository, InventoryService inventoryService, OrderMapper orderMapper, CurrentUserService currentUserService, OrderTotalsService orderTotalsService){
         this.orderRepository = orderRepository;
         this.customerRepository = customerRepository;
         this.addressRepository = addressRepository;
         this.productVariantRepository = productVariantRepository;
         this.productRepository = productRepository;
         this.orderItemRepository = orderItemRepository;
+        this.paymentRepository = paymentRepository;
+        this.shipmentRepository = shipmentRepository;
         this.inventoryService = inventoryService;
         this.orderMapper = orderMapper;
         this.currentUserService = currentUserService;
@@ -159,9 +166,20 @@ public class OrderService {
         Order order = getAccessibleEntity(id);
         Customer current = currentUserService.getCurrentCustomer();
 
+        // TODO: add an admin-only cancel/void workflow for orders with payments or shipments.
+        requireDeletable(order);
+
         inventoryService.closeOrder(order.getId(), current.getId(), "Order " + order.getId() + " deleted");
 
         orderRepository.delete(order);
+    }
+
+    private void requireDeletable(Order order){
+        if(order.getStatus() != OrderStatus.pending
+                || paymentRepository.existsByOrder_Id(order.getId())
+                || shipmentRepository.existsByOrder_Id(order.getId())){
+            throw new InvalidOrderStateException("Only pending orders without payments or shipments can be deleted. Cancel or refund the order instead.");
+        }
     }
 
     private Map<Long, List<OrderItemSummaryResponse>> loadItemSummaries(List<Order> orders){

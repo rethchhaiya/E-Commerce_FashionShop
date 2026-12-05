@@ -40,8 +40,10 @@ import com.example.E_commerce.repository.AddressRepository;
 import com.example.E_commerce.repository.CustomerRepository;
 import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
+import com.example.E_commerce.repository.PaymentRepository;
 import com.example.E_commerce.repository.ProductRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
+import com.example.E_commerce.repository.ShipmentRepository;
 import com.example.E_commerce.security.CurrentUserService;
 
 @ExtendWith(MockitoExtension.class)
@@ -66,6 +68,12 @@ class OrderServiceTest {
     private OrderItemRepository orderItemRepository;
 
     @Mock
+    private PaymentRepository paymentRepository;
+
+    @Mock
+    private ShipmentRepository shipmentRepository;
+
+    @Mock
     private InventoryService inventoryService;
 
     @Mock
@@ -80,7 +88,7 @@ class OrderServiceTest {
 
     @BeforeEach
     void setUp(){
-        orderService = new OrderService(orderRepository, customerRepository, addressRepository, productVariantRepository, productRepository, orderItemRepository, inventoryService, orderMapper, currentUserService, orderTotalsService);
+        orderService = new OrderService(orderRepository, customerRepository, addressRepository, productVariantRepository, productRepository, orderItemRepository, paymentRepository, shipmentRepository, inventoryService, orderMapper, currentUserService, orderTotalsService);
     }
 
     @Test

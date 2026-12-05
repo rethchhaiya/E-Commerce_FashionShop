@@ -323,43 +323,6 @@ class SecurityIntegrationTest {
 
     @Test
     @WithMockUser(username = "user@test.local", roles = "USER")
-    void deletingPaidOrderRestoresStock() throws Exception {
-        ProductVariant variant = createVariant(10);
-
-        MvcResult created = mockMvc.perform(post("/api/order")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(orderWithItemsJson(user.getId(), variant.getId(), 3)))
-            .andExpect(status().isCreated())
-            .andReturn();
-
-        Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
-
-        MvcResult paymentCreated = mockMvc.perform(post("/api/payment")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(paymentJson(orderId.longValue(), "59.97")))
-                .andExpect(status().isCreated())
-                .andReturn();
-
-        Number paymentId = JsonPath.read(paymentCreated.getResponse().getContentAsString(), "$.id");
-
-        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
-                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"status\":\"paid\"}"))
-            .andExpect(status().isOk());
-
-        ProductVariant afterPaid = productVariantRepository.findById(variant.getId()).orElseThrow();
-        assertThat(afterPaid.getStockQuantity()).isEqualTo(7);
-
-        mockMvc.perform(delete("/api/order/" + orderId))
-            .andExpect(status().isOk());
-
-        ProductVariant afterDelete = productVariantRepository.findById(variant.getId()).orElseThrow();
-        assertThat(afterDelete.getStockQuantity()).isEqualTo(10);
-    }
-
-    @Test
-    @WithMockUser(username = "user@test.local", roles = "USER")
     void orderCreationIgnoresClientDiscount() throws Exception {
         ProductVariant variant = createVariant(10);
 

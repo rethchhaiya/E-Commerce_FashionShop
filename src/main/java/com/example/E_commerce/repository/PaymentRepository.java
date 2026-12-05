@@ -19,6 +19,8 @@ public interface PaymentRepository extends JpaRepository<Payment, Long>{
     @EntityGraph(attributePaths = "order")
     List<Payment> findByOrder_Id(Long orderId);
 
+    boolean existsByOrder_Id(Long orderId);
+
     @EntityGraph(attributePaths = "order")
     List<Payment> findByOrder_IdIn(List<Long> orderIds);
 

@@ -1202,11 +1202,13 @@ Errors:
 
 Returns `200 OK` with an empty body. A `USER` can delete only their own orders; `ADMIN` can delete any.
 
-Deleting an order restores the net stock still held by its inventory ledger rows and writes `cancellation` transactions before the order is deleted. Only paid orders have `sale` rows to restore; deleting an unpaid order changes no stock. Inventory ledger rows are kept; their `orderId` becomes `null` after the order is deleted.
+Hard deletion is allowed only when the order is `pending` and has no payments and no shipments. In every other case the request returns `409` with message `Only pending orders without payments or shipments can be deleted. Cancel or refund the order instead.` and nothing is changed. Pending orders have no inventory ledger rows, so deleting one leaves stock unchanged.
 
 Example: `DELETE /api/order/1`
 
-Error: `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order).
+Errors:
+- `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
+- `409` with message `Only pending orders without payments or shipments can be deleted. Cancel or refund the order instead.`
 
 Note: deleting a customer that still has orders is blocked by a database foreign key and fails with a server error. Deleting a referenced address is allowed; the order keeps its shipping field values and its `shippingAddressId` becomes `null`.
 
@@ -1214,7 +1216,7 @@ Note: deleting a customer that still has orders is blocked by a database foreign
 
 ## Inventory
 
-Every inventory endpoint requires `ADMIN`. The ledger is append-only: there are no update or delete endpoints. The first `paid` payment for an order writes one `sale` row per line item; changing or deleting items of a paid order writes `sale` or `returned` rows; refunding a paid payment writes `returned` rows; deleting an order writes `cancellation` rows; admins record manual `restock`, `adjustment`, and `damage` rows. Creating an unpaid order writes no ledger rows.
+Every inventory endpoint requires `ADMIN`. The ledger is append-only: there are no update or delete endpoints. The first `paid` payment for an order writes one `sale` row per line item; changing or deleting items of a paid order writes `sale` or `returned` rows; refunding a paid payment writes `returned` rows; deleting a pending order writes no ledger rows (deletion is rejected for orders with payments or shipments); admins record manual `restock`, `adjustment`, and `damage` rows. Creating an unpaid order writes no ledger rows.
 
 Prefer `POST /api/inventory/adjustments` for manual stock changes. `PUT /api/product-variants/{id}` can still set `stockQuantity` directly and does not write a ledger row.
 
@@ -1832,7 +1834,7 @@ Example: `DELETE /api/payment/1`
 
 Error: `404` with message `Payment not found with id: 999`.
 
-Note: an order that still has payments cannot be deleted; the database foreign key rejects the delete and the API returns a server error (`500`).
+Note: an order that still has payments cannot be deleted; `DELETE /api/order/{id}` returns `409` and changes nothing.
 
 ---
 
@@ -2142,7 +2144,7 @@ Example: `DELETE /api/shipment/1`
 
 Error: `404` with message `Shipment not found with id: 999`.
 
-Note: an order that still has shipments cannot be deleted; the database foreign key rejects the delete and the API returns a server error (`500`).
+Note: an order that still has shipments cannot be deleted; `DELETE /api/order/{id}` returns `409` and changes nothing.
 
 ---
 
