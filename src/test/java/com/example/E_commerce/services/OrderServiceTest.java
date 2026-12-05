@@ -192,7 +192,6 @@ class OrderServiceTest {
         assertThat(item.getVariantName()).isEqualTo("Medium / Black");
         assertThat(item.getQuantity()).isEqualTo(2);
         assertThat(item.getUnitPrice()).isEqualByComparingTo("50.00");
-        assertThat(item.getUnitCost()).isEqualByComparingTo("30.00");
         assertThat(item.getSubtotal()).isEqualByComparingTo("100.00");
     }
 

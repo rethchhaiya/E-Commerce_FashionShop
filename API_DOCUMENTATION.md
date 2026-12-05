@@ -796,7 +796,7 @@ Error: `404` with message `Product not found with id: 999`.
 | stockQuantity | integer | yes | `25` | At least `0`. No default is applied, so always send it |
 | isActive | boolean | yes | `true` | No default is applied, so always send it |
 
-### Product variant response fields
+### Product variant response fields (public GETs)
 
 | Field | Type | Example | Notes |
 | --- | --- | --- | --- |
@@ -805,10 +805,11 @@ Error: `404` with message `Product not found with id: 999`.
 | sku | string | `"TSHIRT-BLK-M"` | |
 | variantName | string | `"Black / Medium"` | |
 | price | number | `19.99` | |
-| cost | number | `9.50` | |
 | stockQuantity | integer | `25` | |
 | isActive | boolean | `true` | |
 | createdAt | string | `"2026-11-21T10:15:30.123456"` | ISO date-time, set by the server |
+
+`GET /api/product-variants` and `GET /api/product-variants/{id}` never include `cost`. The admin-only `POST` and `PUT` responses include `cost` in addition to these fields.
 
 ### POST /api/product-variants
 
@@ -859,7 +860,6 @@ Public. Returns `200 OK` with an array of all variants. Empty array if none exis
     "sku": "TSHIRT-BLK-M",
     "variantName": "Black / Medium",
     "price": 19.99,
-    "cost": 9.50,
     "stockQuantity": 25,
     "isActive": true,
     "createdAt": "2026-11-21T10:15:30.123456"
@@ -911,7 +911,7 @@ Error: `404` with message `Product-variants not found with id: 999`.
 
 ## Orders
 
-Every order endpoint requires authentication. There is no separate customer and admin endpoint: a `USER` works only with orders and `customerId` values of their own account, while an `ADMIN` can work with any customer's orders. Every order response includes a `customer` summary (`id`, `userName`, `email`) so an `ADMIN` can tell who placed each order, and an `items` array with the order's line items so the caller can see which products were bought. Items are ordered by their `id`.
+Every order endpoint requires authentication. There is no separate customer and admin endpoint: a `USER` works only with orders and `customerId` values of their own account, while an `ADMIN` can work with any customer's orders. Every order response includes a `customer` summary (`id`, `userName`, `email`) so an `ADMIN` can tell who placed each order, and an `items` array with the order's line items so the caller can see which products were bought. Items are ordered by their `id`. The internal `unitCost` snapshot is stored but never returned in order responses.
 
 An order must include at least one line item at creation through `items`; a request without items returns `400`. The server reads each variant's current `price` and `cost`, creates the order items, computes `subtotal` from those prices, and checks that stock can cover each line. Creating an order does **not** decrement stock and does not write a `sale` row. There is no way to set `subtotal` directly; it is always derived from the order's items.
 
@@ -952,7 +952,6 @@ Stock is decremented when a payment for the order is first moved to `paid`; that
 | items[].variantName | string | `"Medium / Black"` | Variant name |
 | items[].quantity | integer | `2` | |
 | items[].unitPrice | number | `50.00` | Price snapshot when the item was added |
-| items[].unitCost | number | `30.00` | Cost snapshot when the item was added |
 | items[].subtotal | number | `100.00` | `unitPrice * quantity` |
 | shippingAddressId | number or null | `1` | `null` when no address was referenced, or after the referenced address is deleted |
 | shippingRecipientName | string | `"Reth Chhaiya"` | |
@@ -1016,7 +1015,6 @@ Response:
       "variantName": "Black / Medium",
       "quantity": 2,
       "unitPrice": 24.99,
-      "unitCost": 12.00,
       "subtotal": 49.98
     }
   ],
@@ -1080,7 +1078,6 @@ Examples:
         "variantName": "Black / Medium",
         "quantity": 2,
         "unitPrice": 24.99,
-        "unitCost": 12.00,
         "subtotal": 49.98
       }
     ],
@@ -1124,7 +1121,6 @@ Example: `GET /api/order/1`
       "variantName": "Black / Medium",
       "quantity": 2,
       "unitPrice": 24.99,
-      "unitCost": 12.00,
       "subtotal": 49.98
     }
   ],
@@ -1183,7 +1179,6 @@ Response:
       "variantName": "Black / Medium",
       "quantity": 2,
       "unitPrice": 29.99,
-      "unitCost": 12.00,
       "subtotal": 59.98
     }
   ],
@@ -1313,7 +1308,7 @@ Both filters can be combined. Examples: `GET /api/inventory`, `GET /api/inventor
 
 Every order-item endpoint requires authentication. A `USER` works only with items belonging to their own orders; an `ADMIN` can work with any order's items. Order items are the only supported way to change an order's line items after creation.
 
-Creating an item snapshots the variant's current `price` and `cost` into `unitPrice` and `unitCost`, checks stock, and recomputes the order's `subtotal`, `total`, and `updatedAt`. For unpaid orders, no inventory ledger row or stock change is made; the sale is recorded when the order is marked paid. For already-paid orders, creating, updating, or deleting an item writes `sale` or `returned` rows immediately and recomputes the affected order totals.
+Creating an item snapshots the variant's current `price` and `cost` into `unitPrice` and `unitCost`, checks stock, and recomputes the order's `subtotal`, `total`, and `updatedAt`. The `unitCost` snapshot is stored internally and is not returned in any response. For unpaid orders, no inventory ledger row or stock change is made; the sale is recorded when the order is marked paid. For already-paid orders, creating, updating, or deleting an item writes `sale` or `returned` rows immediately and recomputes the affected order totals.
 
 ### Order item fields (used by POST and PUT)
 
@@ -1323,7 +1318,7 @@ Creating an item snapshots the variant's current `price` and `cost` into `unitPr
 | variantId | number | yes | `1` | ID of an existing product variant |
 | quantity | integer | yes | `2` | At least `1`. Cannot exceed the variant's `stockQuantity` |
 
-`unitPrice` and `unitCost` are snapshots set by the server and are never accepted in request bodies.
+`unitPrice` is a snapshot set by the server and is never accepted in request bodies. `unitCost` is also snapshotted internally but is never accepted in request bodies or returned in responses.
 
 ### Order item response fields
 
@@ -1334,7 +1329,6 @@ Creating an item snapshots the variant's current `price` and `cost` into `unitPr
 | variantId | number | `1` | |
 | quantity | integer | `2` | |
 | unitPrice | number | `24.99` | Price snapshot taken when the item was added |
-| unitCost | number | `12.00` | Cost snapshot taken when the item was added |
 
 ### POST /api/order-items
 
@@ -1356,8 +1350,7 @@ Response:
   "orderId": 1,
   "variantId": 1,
   "quantity": 2,
-  "unitPrice": 24.99,
-  "unitCost": 12.00
+  "unitPrice": 24.99
 }
 ```
 
@@ -1387,8 +1380,7 @@ Example: `GET /api/order-items?orderId=1`
     "orderId": 1,
     "variantId": 1,
     "quantity": 2,
-    "unitPrice": 24.99,
-    "unitCost": 12.00
+    "unitPrice": 24.99
   }
 ]
 ```

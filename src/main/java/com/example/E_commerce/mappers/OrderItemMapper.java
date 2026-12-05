@@ -14,8 +14,7 @@ public class OrderItemMapper {
             item.getOrderId(),
             item.getVariantId(),
             item.getQuantity(),
-            item.getUnitPrice(),
-            item.getUnitCost()
+            item.getUnitPrice()
         );
     }
 }

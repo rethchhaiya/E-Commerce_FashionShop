@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.example.E_commerce.dto.requests.ProductVariantRequest;
+import com.example.E_commerce.dto.responses.AdminProductVariantResponse;
 import com.example.E_commerce.dto.responses.ProductVariantResponse;
 import com.example.E_commerce.services.ProductVariantService;
 
@@ -33,7 +34,7 @@ public class ProductVariantController {
 
     @PostMapping
     @PreAuthorize("hasRole('ADMIN')")
-    public ResponseEntity<ProductVariantResponse> create(@Valid @RequestBody ProductVariantRequest request){
+    public ResponseEntity<AdminProductVariantResponse> create(@Valid @RequestBody ProductVariantRequest request){
         return ResponseEntity.status(HttpStatus.CREATED).body(productVariantService.create(request));
     }
 
@@ -49,7 +50,7 @@ public class ProductVariantController {
 
     @PutMapping("/{id}")
     @PreAuthorize("hasRole('ADMIN')")
-    public ProductVariantResponse update(@PathVariable Long id, @Valid @RequestBody ProductVariantRequest request){
+    public AdminProductVariantResponse update(@PathVariable Long id, @Valid @RequestBody ProductVariantRequest request){
         return productVariantService.update(id, request);
     }
 

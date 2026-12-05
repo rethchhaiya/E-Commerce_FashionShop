@@ -270,7 +270,7 @@ class SecurityIntegrationTest {
             .andExpect(jsonPath("$.items[0].variantName").value("Black / Medium"))
             .andExpect(jsonPath("$.items[0].quantity").value(3))
             .andExpect(jsonPath("$.items[0].unitPrice").value(19.99))
-            .andExpect(jsonPath("$.items[0].unitCost").value(9.50))
+            .andExpect(jsonPath("$.items[0].unitCost").doesNotExist())
             .andExpect(jsonPath("$.items[0].subtotal").value(59.97));
 
         MvcResult paymentCreated = mockMvc.perform(post("/api/payment")
@@ -865,6 +865,7 @@ class SecurityIntegrationTest {
             .andExpect(jsonPath("$.id").value(variant.getId()))
             .andExpect(jsonPath("$.sku").value("UPDATED-SKU"))
             .andExpect(jsonPath("$.variantName").value("Large / White"))
+            .andExpect(jsonPath("$.cost").value(11.00))
             .andExpect(jsonPath("$.stockQuantity").value(4));
 
         ProductVariant afterUpdate = productVariantRepository.findById(variant.getId()).orElseThrow();
@@ -877,6 +878,19 @@ class SecurityIntegrationTest {
             .andExpect(status().isNoContent());
 
         assertThat(productVariantRepository.findById(variant.getId())).isEmpty();
+    }
+
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void adminCreateVariantResponseIncludesCost() throws Exception {
+        ProductVariant existing = createVariant(1);
+
+        mockMvc.perform(post("/api/product-variants")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(productVariantJson(existing.getProductId(), "ADMIN-COST-" + System.nanoTime(),
+                                            "Admin Cost", "24.99", "12.00", 5, true)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.cost").value(12.00));
     }
 
     @Test
@@ -900,11 +914,94 @@ class SecurityIntegrationTest {
 
         mockMvc.perform(get("/api/product-variants"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$[0].id").exists());
+            .andExpect(jsonPath("$[0].id").exists())
+            .andExpect(jsonPath("$[0].cost").doesNotExist());
 
         mockMvc.perform(get("/api/product-variants/" + variant.getId()))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.id").value(variant.getId()));
+            .andExpect(jsonPath("$.id").value(variant.getId()))
+            .andExpect(jsonPath("$.cost").doesNotExist());
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void customerOrderResponsesDoNotExposeUnitCost() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 2);
+        Long itemId = firstItemId(orderId);
+
+        mockMvc.perform(get("/api/order/" + orderId))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[0].unitCost").doesNotExist())
+            .andExpect(jsonPath("$..unitCost").doesNotExist());
+
+        mockMvc.perform(get("/api/order-items").param("orderId", orderId.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].unitCost").doesNotExist())
+            .andExpect(jsonPath("$..unitCost").doesNotExist());
+
+        mockMvc.perform(get("/api/order-items/" + itemId))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.unitCost").doesNotExist());
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void cartResponsesDoNotExposeCost() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        MvcResult cartCreated = mockMvc.perform(post("/api/cart")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"customerId\":" + user.getId() + "}"))
+            .andExpect(status().isCreated())
+            .andReturn();
+        Number cartId = JsonPath.read(cartCreated.getResponse().getContentAsString(), "$.id");
+
+        MvcResult itemCreated = mockMvc.perform(post("/api/cart-items")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{" +
+                    "\"cartId\":" + cartId.longValue() + "," +
+                    "\"variantId\":" + variant.getId() + "," +
+                    "\"quantity\":2" +
+                "}"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$..cost").doesNotExist())
+            .andExpect(jsonPath("$..unitCost").doesNotExist())
+            .andReturn();
+        Number itemId = JsonPath.read(itemCreated.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(get("/api/cart"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$..cost").doesNotExist())
+            .andExpect(jsonPath("$..unitCost").doesNotExist());
+
+        mockMvc.perform(get("/api/cart/" + cartId.longValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$..cost").doesNotExist())
+            .andExpect(jsonPath("$..unitCost").doesNotExist());
+
+        mockMvc.perform(get("/api/cart-items").param("cartId", cartId.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$..cost").doesNotExist())
+            .andExpect(jsonPath("$..unitCost").doesNotExist());
+
+        mockMvc.perform(get("/api/cart-items/" + itemId.longValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$..cost").doesNotExist())
+            .andExpect(jsonPath("$..unitCost").doesNotExist());
+
+        mockMvc.perform(post("/api/cart/" + cartId.longValue() + "/convert")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{" +
+                    "\"shippingRecipientName\":\"Recipient\"," +
+                    "\"shippingPhone\":\"012345678\"," +
+                    "\"shippingAddressLine\":\"Street 1\"," +
+                    "\"shippingCity\":\"Phnom Penh\"," +
+                    "\"shippingProvince\":\"Phnom Penh\"" +
+                "}"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$..cost").doesNotExist())
+            .andExpect(jsonPath("$..unitCost").doesNotExist());
     }
 
     private Long createOrderWithItem(Long variantId, int quantity) throws Exception {

@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.example.E_commerce.dto.requests.ProductVariantRequest;
+import com.example.E_commerce.dto.responses.AdminProductVariantResponse;
 import com.example.E_commerce.dto.responses.ProductVariantResponse;
 import com.example.E_commerce.exception.DuplicateSkuException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
@@ -36,7 +37,7 @@ public class ProductVariantService {
     }
 
     @Transactional 
-    public ProductVariantResponse create(ProductVariantRequest request){
+    public AdminProductVariantResponse create(ProductVariantRequest request){
 
         //check if productId is exists or not
         validate(request);
@@ -52,7 +53,7 @@ public class ProductVariantService {
         variant.setCreatedAt(LocalDateTime.now());
 
         ProductVariant saved = productVariantRepository.save(variant);
-        return productVariantMapper.toResponse(saved);
+        return productVariantMapper.toAdminResponse(saved);
     }
 
     public List<ProductVariantResponse> getAll(){
@@ -65,7 +66,7 @@ public class ProductVariantService {
     }
 
     @Transactional 
-    public ProductVariantResponse update(Long id, ProductVariantRequest request){
+    public AdminProductVariantResponse update(Long id, ProductVariantRequest request){
         requireAdmin();
         ProductVariant productVariant = getEntity(id);
         
@@ -78,7 +79,7 @@ public class ProductVariantService {
         productVariant.setIsActive(request.getIsActive());
 
         ProductVariant saved = productVariantRepository.save(productVariant);
-        return productVariantMapper.toResponse(saved);
+        return productVariantMapper.toAdminResponse(saved);
     }
 
     @Transactional 

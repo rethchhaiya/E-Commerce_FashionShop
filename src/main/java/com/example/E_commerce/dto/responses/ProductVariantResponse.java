@@ -17,7 +17,6 @@ public class ProductVariantResponse {
     private String sku;
     private String variantName;
     private BigDecimal price;
-    private BigDecimal cost;
     private Integer stockQuantity;
     private Boolean isActive;
     private LocalDateTime createdAt;

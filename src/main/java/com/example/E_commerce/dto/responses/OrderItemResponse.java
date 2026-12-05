@@ -16,5 +16,4 @@ public class OrderItemResponse {
     private Long variantId;
     private Integer quantity;
     private BigDecimal unitPrice;
-    private BigDecimal unitCost;
 }

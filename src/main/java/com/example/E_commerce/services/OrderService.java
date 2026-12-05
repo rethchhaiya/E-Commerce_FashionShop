@@ -211,7 +211,6 @@ public class OrderService {
             variant == null ? null : variant.getVariantName(),
             item.getQuantity(),
             item.getUnitPrice(),
-            item.getUnitCost(),
             item.getUnitPrice().multiply(BigDecimal.valueOf(item.getQuantity()))
         );
     }
