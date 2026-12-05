@@ -104,7 +104,8 @@ class OrderServiceTest {
         assertThat(response.getCustomer().getId()).isEqualTo(1L);
         assertThat(response.getCustomer().getUserName()).isEqualTo("Reth Chhaiya");
         assertThat(response.getCustomer().getEmail()).isEqualTo("reth@example.com");
-        assertThat(response.getTotal()).isEqualByComparingTo("14.99");
+        assertThat(response.getDiscount()).isEqualByComparingTo("0.00");
+        assertThat(response.getTotal()).isEqualByComparingTo("19.99");
         verify(orderTotalsService).recalculate(10L);
     }
 
@@ -237,7 +238,8 @@ class OrderServiceTest {
         OrderResponse response = orderService.create(request);
 
         assertThat(response.getSubtotal()).isEqualByComparingTo("39.98");
-        assertThat(response.getTotal()).isEqualByComparingTo("34.98");
+        assertThat(response.getDiscount()).isEqualByComparingTo("0.00");
+        assertThat(response.getTotal()).isEqualByComparingTo("39.98");
 
         ArgumentCaptor<OrderItem> itemCaptor = ArgumentCaptor.forClass(OrderItem.class);
         verify(orderItemRepository).save(itemCaptor.capture());
@@ -342,7 +344,6 @@ class OrderServiceTest {
         request.setShippingAddressLine("Street 1");
         request.setShippingCity("Phnom Penh");
         request.setShippingProvince("Phnom Penh");
-        request.setDiscount(new BigDecimal("5.00"));
         request.setItems(List.of(item(5L, 1)));
         return request;
     }

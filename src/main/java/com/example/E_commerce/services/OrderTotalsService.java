@@ -52,8 +52,14 @@ public class OrderTotalsService {
             throw new InvalidDiscountException("Discount cannot be greater than subtotal");
         }
 
+        BigDecimal total = subtotal.subtract(discount);
+
+        if(subtotal.compareTo(BigDecimal.ZERO) > 0 && total.compareTo(BigDecimal.ZERO) <= 0){
+            throw new InvalidOrderRequestException("Order total must be greater than zero");
+        }
+
         order.setSubtotal(subtotal);
-        order.setTotal(subtotal.subtract(discount));
+        order.setTotal(total);
         order.setUpdatedAt(LocalDateTime.now());
 
         return orderRepository.save(order);

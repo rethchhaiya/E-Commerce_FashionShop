@@ -7,7 +7,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 
@@ -165,7 +164,6 @@ class CartServiceTest {
         request.setShippingAddressLine("Street 1");
         request.setShippingCity("Phnom Penh");
         request.setShippingProvince("Phnom Penh");
-        request.setDiscount(new BigDecimal("5.00"));
         return request;
     }
 }

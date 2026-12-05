@@ -915,7 +915,7 @@ Every order endpoint requires authentication. There is no separate customer and 
 
 An order must include at least one line item at creation through `items`; a request without items returns `400`. The server reads each variant's current `price` and `cost`, creates the order items, computes `subtotal` from those prices, and checks that stock can cover each line. Creating an order does **not** decrement stock and does not write a `sale` row. There is no way to set `subtotal` directly; it is always derived from the order's items.
 
-Stock is decremented when a payment for the order is first moved to `paid`; that writes one `sale` row per line. `POST`, `PUT`, and `DELETE /api/order-items` check stock but do not change it for unpaid orders; for orders already paid, item changes adjust or restore stock immediately so the paid sale stays in sync. The caller supplies `discount`, and the server stores `total = subtotal - discount`. An order is created with status `pending`. The order status is not set through the order endpoints; it is updated by `PATCH /api/payment/{id}/status` as payments move through their lifecycle.
+Stock is decremented when a payment for the order is first moved to `paid`; that writes one `sale` row per line. `POST`, `PUT`, and `DELETE /api/order-items` check stock but do not change it for unpaid orders; for orders already paid, item changes adjust or restore stock immediately so the paid sale stays in sync. The server controls `discount`: customer-supplied values are ignored, so new orders are stored with `discount = 0` and `total = subtotal`. (Validated promotions will be applied server-side in a future change.) An order is created with status `pending`. The order status is not set through the order endpoints; it is updated by `PATCH /api/payment/{id}/status` as payments move through their lifecycle.
 
 ### Order fields (used by POST and PUT)
 
@@ -928,12 +928,11 @@ Stock is decremented when a payment for the order is first moved to `paid`; that
 | shippingAddressLine | string | yes | `"Street 1, Sangkat 2"` | Max 255 characters |
 | shippingCity | string | yes | `"Phnom Penh"` | Max 100 characters |
 | shippingProvince | string | yes | `"Phnom Penh"` | Max 100 characters |
-| discount | number or null | no | `5.00` | At least `0`. Up to 10 integer digits and 2 decimals. Defaults to `0` when omitted or `null`. Cannot be greater than the computed `subtotal` |
 | items | array | yes on create | see below | Line items to create with the order. At least one item is required on create. The server checks stock and computes `subtotal` from these items; stock is decremented when payment becomes `paid`. Must be omitted or empty on update |
 | items[].variantId | number | yes inside an item | `1` | ID of an existing product variant |
 | items[].quantity | integer | yes inside an item | `2` | At least `1`. Cannot exceed the variant's `stockQuantity` |
 
-`subtotal`, `status`, `total`, `createdAt`, and `updatedAt` are set by the server and are never accepted in request bodies.
+`subtotal`, `discount`, `status`, `total`, `createdAt`, and `updatedAt` are set by the server and are never accepted in request bodies.
 
 ### Order response fields
 
@@ -963,8 +962,8 @@ Stock is decremented when a payment for the order is first moved to `paid`; that
 | shippingProvince | string | `"Phnom Penh"` | |
 | status | string | `"pending"` | One of `pending`, `paid`, `shipped`, `delivered`, `cancelled`, `refunded`. Created as `pending`; changed only through `PATCH /api/payment/{id}/status` |
 | subtotal | number | `49.98` | |
-| discount | number | `5.00` | `0` when none was supplied |
-| total | number | `44.98` | Always `subtotal - discount` |
+| discount | number | `0.00` | Server-controlled; `0` for orders created through the API because customers cannot set a discount |
+| total | number | `49.98` | Always `subtotal - discount` |
 | createdAt | string | `"2026-11-24T09:30:00.123456"` | ISO date-time, set by the server |
 | updatedAt | string | `"2026-11-24T09:30:00.123456"` | ISO date-time, refreshed on update |
 
@@ -981,7 +980,6 @@ Create an order. A `USER` can create an order only for their own `customerId`; `
   "shippingAddressLine": "Street 1, Sangkat 2",
   "shippingCity": "Phnom Penh",
   "shippingProvince": "Phnom Penh",
-  "discount": 5.00,
   "items": [
     { "variantId": 1, "quantity": 2 }
   ]
@@ -1007,8 +1005,8 @@ Response:
   "shippingProvince": "Phnom Penh",
   "status": "pending",
   "subtotal": 49.98,
-  "discount": 5.00,
-  "total": 44.98,
+  "discount": 0.00,
+  "total": 49.98,
   "items": [
     {
       "id": 101,
@@ -1036,7 +1034,7 @@ Errors:
 - `409` with message `This variant is already in the order` when a variant appears twice in `items`
 - `400` with message `Order must contain at least one item`
 - `400` with message `Order subtotal exceeds the maximum allowed value`
-- `400` with message `Discount cannot be greater than subtotal`
+- `400` with message `Order total must be greater than zero`
 - `400` (Spring default) for missing or invalid fields
 
 ### GET /api/order
@@ -1071,8 +1069,8 @@ Examples:
     "shippingProvince": "Phnom Penh",
     "status": "pending",
     "subtotal": 49.98,
-    "discount": 5.00,
-    "total": 44.98,
+    "discount": 0.00,
+    "total": 49.98,
     "items": [
       {
         "id": 101,
@@ -1115,8 +1113,8 @@ Example: `GET /api/order/1`
   "shippingProvince": "Phnom Penh",
   "status": "pending",
   "subtotal": 49.98,
-  "discount": 5.00,
-  "total": 44.98,
+  "discount": 0.00,
+  "total": 49.98,
   "items": [
     {
       "id": 101,
@@ -1139,7 +1137,7 @@ Error: `404` with message `Order not found with id: 999` (also when a `USER` req
 
 ### PUT /api/order/{id}
 
-Update the shipping fields and discount of an order. A `USER` can update only their own orders and must keep their own `customerId`; `ADMIN` can update any order. `items` is create-only: send it empty or omit it. The server recomputes `subtotal` from the order's existing items and `discount`, and refreshes `updatedAt`. Returns `200 OK` with the updated order.
+Update the shipping fields of an order. A `USER` can update only their own orders and must keep their own `customerId`; `ADMIN` can update any order. `items` is create-only: send it empty or omit it. Customer-supplied `discount` values are ignored and an existing server-assigned discount is preserved. The server recomputes `subtotal` from the order's existing items and derives `total` from the existing `discount`, then refreshes `updatedAt`. Returns `200 OK` with the updated order.
 
 Example: `PUT /api/order/1`
 
@@ -1151,8 +1149,7 @@ Example: `PUT /api/order/1`
   "shippingPhone": "987654321",
   "shippingAddressLine": "Street 9, Sangkat 3",
   "shippingCity": "Phnom Penh",
-  "shippingProvince": "Phnom Penh",
-  "discount": 10.00
+  "shippingProvince": "Phnom Penh"
 }
 ```
 
@@ -1175,8 +1172,8 @@ Response:
   "shippingProvince": "Phnom Penh",
   "status": "pending",
   "subtotal": 59.98,
-  "discount": 10.00,
-  "total": 49.98,
+  "discount": 0.00,
+  "total": 59.98,
   "items": [
     {
       "id": 101,
@@ -1195,7 +1192,7 @@ Response:
 }
 ```
 
-`createdAt` never changes; `status` is not modified by this endpoint. `updatedAt` is refreshed and `subtotal`/`total` are recomputed from the order's existing items and the new `discount` on every update. If the order has no items, `subtotal` becomes `0` and `discount` must be `0`. The response still includes the order's existing `items`. Sending a non-empty `items` returns `400`; use `/api/order-items` to change existing line items.
+`createdAt` never changes; `status` is not modified by this endpoint. `updatedAt` is refreshed and `subtotal`/`total` are recomputed from the order's existing items and its existing server-assigned `discount` on every update. If the order has no items, `subtotal` becomes `0`; an order whose `subtotal` is greater than `0` must have a total greater than `0`. The response still includes the order's existing `items`. Sending a non-empty `items` returns `400`; use `/api/order-items` to change existing line items.
 
 Errors:
 - `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
@@ -1523,7 +1520,7 @@ Error: `404` with message `Cart not found with id: 999`.
 
 ### POST /api/cart/{id}/convert
 
-Convert a cart into an order. A `USER` can convert only their own carts; `ADMIN` can convert any customer's cart. The server creates the order from the cart's items using the same rules as `POST /api/order` (current variant prices and stock checks), sets `convertedOrderId` on the cart, and deletes the cart's items. Stock is decremented later when a payment is marked `paid`. Returns `201 Created` with the created order.
+Convert a cart into an order. A `USER` can convert only their own carts; `ADMIN` can convert any customer's cart. The server creates the order from the cart's items using the same rules as `POST /api/order` (current variant prices and stock checks), sets `convertedOrderId` on the cart, and deletes the cart's items. Customer-supplied `discount` values are ignored, so the converted order is stored with `discount = 0` and `total = subtotal`. Stock is decremented later when a payment is marked `paid`. Returns `201 Created` with the created order.
 
 Request body:
 
@@ -1535,7 +1532,6 @@ Request body:
 | shippingAddressLine | string | yes | `"Street 1, Sangkat 2"` | Max 255 characters |
 | shippingCity | string | yes | `"Phnom Penh"` | Max 100 characters |
 | shippingProvince | string | yes | `"Phnom Penh"` | Max 100 characters |
-| discount | number or null | no | `5.00` | At least `0`. Defaults to `0` when omitted or `null`. Cannot be greater than the computed `subtotal` |
 
 Example: `POST /api/cart/1/convert`
 
@@ -1546,8 +1542,7 @@ Example: `POST /api/cart/1/convert`
   "shippingPhone": "012345678",
   "shippingAddressLine": "Street 1, Sangkat 2",
   "shippingCity": "Phnom Penh",
-  "shippingProvince": "Phnom Penh",
-  "discount": 5.00
+  "shippingProvince": "Phnom Penh"
 }
 ```
 
@@ -1560,10 +1555,10 @@ Errors:
 - `404` with message `Address not found with id: 999` when `shippingAddressId` does not exist or does not belong to the cart's customer
 - `404` with message `Product-variants not found with id: 999`
 - `409` with message `Insufficient stock for SKU ...`
-- `400` with message `Discount cannot be greater than subtotal`
+- `400` with message `Order total must be greater than zero`
 - `400` (Spring default) for missing or invalid fields
 
-If any item is out of stock or the discount is invalid, the conversion fails and the cart is left unchanged.
+If any item is out of stock, the conversion fails and the cart is left unchanged.
 
 ---
 

@@ -83,7 +83,6 @@ public class CartService {
         orderRequest.setShippingAddressLine(request.getShippingAddressLine());
         orderRequest.setShippingCity(request.getShippingCity());
         orderRequest.setShippingProvince(request.getShippingProvince());
-        orderRequest.setDiscount(request.getDiscount());
 
         // orderRequest.setItems(items.stream().map(item -> this.toOrderLine(item)).collect(Collectors.toList()));
                                                 //reference method it is a shorter version of the line of code above

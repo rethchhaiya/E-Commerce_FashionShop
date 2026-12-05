@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -235,10 +236,11 @@ class SecurityIntegrationTest {
         MvcResult created = mockMvc.perform(post("/api/order")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(orderWithItemsJson(user.getId(), variant.getId(), 3)))
-            .andExpect(status().isCreated())
-            .andExpect(jsonPath("$.subtotal").value(59.97))
-            .andExpect(jsonPath("$.total").value(54.97))
-            .andReturn();
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.subtotal").value(59.97))
+                .andExpect(jsonPath("$.discount").value(0.00))
+                .andExpect(jsonPath("$.total").value(59.97))
+                .andReturn();
 
         Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
 
@@ -255,9 +257,9 @@ class SecurityIntegrationTest {
 
         MvcResult paymentCreated = mockMvc.perform(post("/api/payment")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(paymentJson(orderId.longValue(), "54.97")))
-            .andExpect(status().isCreated())
-            .andExpect(jsonPath("$.status").value("pending"))
+                .content(paymentJson(orderId.longValue(), "59.97")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("pending"))
             .andReturn();
 
         Number paymentId = JsonPath.read(paymentCreated.getResponse().getContentAsString(), "$.id");
@@ -316,9 +318,9 @@ class SecurityIntegrationTest {
 
         MvcResult paymentCreated = mockMvc.perform(post("/api/payment")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(paymentJson(orderId.longValue(), "54.97")))
-            .andExpect(status().isCreated())
-            .andReturn();
+                .content(paymentJson(orderId.longValue(), "59.97")))
+                .andExpect(status().isCreated())
+                .andReturn();
 
         Number paymentId = JsonPath.read(paymentCreated.getResponse().getContentAsString(), "$.id");
 
@@ -336,6 +338,97 @@ class SecurityIntegrationTest {
 
         ProductVariant afterDelete = productVariantRepository.findById(variant.getId()).orElseThrow();
         assertThat(afterDelete.getStockQuantity()).isEqualTo(10);
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void orderCreationIgnoresClientDiscount() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        mockMvc.perform(post("/api/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{" +
+                    "\"customerId\":" + user.getId() + "," +
+                    "\"shippingRecipientName\":\"Recipient\"," +
+                    "\"shippingPhone\":\"012345678\"," +
+                    "\"shippingAddressLine\":\"Street 1\"," +
+                    "\"shippingCity\":\"Phnom Penh\"," +
+                    "\"shippingProvince\":\"Phnom Penh\"," +
+                    "\"discount\":59.97," +
+                    "\"items\":[{\"variantId\":" + variant.getId() + ",\"quantity\":3}]" +
+                "}"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.subtotal").value(59.97))
+            .andExpect(jsonPath("$.discount").value(0))
+            .andExpect(jsonPath("$.total").value(59.97));
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void cartConversionIgnoresClientDiscount() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        MvcResult cartCreated = mockMvc.perform(post("/api/cart")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"customerId\":" + user.getId() + "}"))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number cartId = JsonPath.read(cartCreated.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(post("/api/cart-items")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{" +
+                    "\"cartId\":" + cartId.longValue() + "," +
+                    "\"variantId\":" + variant.getId() + "," +
+                    "\"quantity\":3" +
+                "}"))
+            .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/cart/" + cartId.longValue() + "/convert")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{" +
+                    "\"shippingRecipientName\":\"Recipient\"," +
+                    "\"shippingPhone\":\"012345678\"," +
+                    "\"shippingAddressLine\":\"Street 1\"," +
+                    "\"shippingCity\":\"Phnom Penh\"," +
+                    "\"shippingProvince\":\"Phnom Penh\"," +
+                    "\"discount\":59.97" +
+                "}"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.subtotal").value(59.97))
+            .andExpect(jsonPath("$.discount").value(0))
+            .andExpect(jsonPath("$.total").value(59.97));
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void orderUpdateIgnoresClientDiscount() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        MvcResult created = mockMvc.perform(post("/api/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderWithItemsJson(user.getId(), variant.getId(), 3)))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(put("/api/order/" + orderId.longValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{" +
+                    "\"customerId\":" + user.getId() + "," +
+                    "\"shippingRecipientName\":\"Recipient\"," +
+                    "\"shippingPhone\":\"012345678\"," +
+                    "\"shippingAddressLine\":\"Street 2\"," +
+                    "\"shippingCity\":\"Phnom Penh\"," +
+                    "\"shippingProvince\":\"Phnom Penh\"," +
+                    "\"discount\":5.00" +
+                "}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.subtotal").value(59.97))
+            .andExpect(jsonPath("$.discount").value(0))
+            .andExpect(jsonPath("$.total").value(59.97));
     }
 
     private Customer createCustomer(String email, Role role){
@@ -374,7 +467,6 @@ class SecurityIntegrationTest {
             "\"shippingAddressLine\":\"Street 1\"," +
             "\"shippingCity\":\"Phnom Penh\"," +
             "\"shippingProvince\":\"Phnom Penh\"," +
-            "\"discount\":5.00," +
             "\"items\":[{\"variantId\":" + variantId + ",\"quantity\":" + quantity + "}]" +
         "}";
     }

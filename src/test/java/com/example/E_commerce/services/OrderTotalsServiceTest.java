@@ -15,6 +15,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.example.E_commerce.exception.InvalidDiscountException;
+import com.example.E_commerce.exception.InvalidOrderRequestException;
 import com.example.E_commerce.models.Order;
 import com.example.E_commerce.models.OrderItem;
 import com.example.E_commerce.repository.OrderItemRepository;
@@ -74,6 +75,17 @@ class OrderTotalsServiceTest {
         assertThatThrownBy(() -> orderTotalsService.recalculate(10L))
             .isInstanceOf(InvalidDiscountException.class)
             .hasMessage("Discount cannot be greater than subtotal");
+    }
+
+    @Test
+    void rejectsZeroTotalWhenSubtotalIsPositive(){
+        Order order = order(10L, "49.98");
+        when(orderRepository.findById(10L)).thenReturn(Optional.of(order));
+        when(orderItemRepository.findByOrderId(10L)).thenReturn(List.of(item(101L, "24.99", 2)));
+
+        assertThatThrownBy(() -> orderTotalsService.recalculate(10L))
+            .isInstanceOf(InvalidOrderRequestException.class)
+            .hasMessage("Order total must be greater than zero");
     }
 
     private Order order(Long id, String discount){

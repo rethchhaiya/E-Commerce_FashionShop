@@ -21,7 +21,6 @@ import com.example.E_commerce.dto.responses.OrderItemSummaryResponse;
 import com.example.E_commerce.dto.responses.OrderResponse;
 import com.example.E_commerce.exception.DuplicateResourceException;
 import com.example.E_commerce.exception.InsufficientStockException;
-import com.example.E_commerce.exception.InvalidDiscountException;
 import com.example.E_commerce.exception.InvalidOrderRequestException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
 import com.example.E_commerce.mappers.OrderMapper;
@@ -84,18 +83,15 @@ public class OrderService {
 
         List<OrderLine> lines = prepareLines(request.getItems());
         BigDecimal subtotal = calculateSubtotal(lines);
-        BigDecimal discount = request.getDiscount() == null ? BigDecimal.ZERO : request.getDiscount();
-
-        if(discount.compareTo(subtotal) > 0){
-            throw new InvalidDiscountException("Discount cannot be greater than subtotal");
-        }
 
         Order order = new Order();
         order.setCustomer(customer);
         copyRequest(order, request);
+        // Discounts are server-controlled; TODO: apply validated promotions/coupons here.
+        order.setDiscount(BigDecimal.ZERO);
         order.setSubtotal(subtotal);
         order.setStatus(OrderStatus.pending);
-        order.setTotal(subtotal.subtract(discount));
+        order.setTotal(subtotal.subtract(order.getDiscount()));
         order.setCreatedAt(LocalDateTime.now());
         order.setUpdatedAt(LocalDateTime.now());
         order.setStockApplied(false);
@@ -227,7 +223,6 @@ public class OrderService {
         order.setShippingAddressLine(request.getShippingAddressLine());
         order.setShippingCity(request.getShippingCity());
         order.setShippingProvince(request.getShippingProvince());
-        order.setDiscount(request.getDiscount() == null ? BigDecimal.ZERO : request.getDiscount());
     }
 
     private void validateShippingAddress(Long customerId, Long shippingAddressId){

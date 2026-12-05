@@ -182,6 +182,43 @@ class PaymentServiceTest {
     }
 
     @Test
+    void createRejectsPaymentForZeroTotalOrder(){
+        order.setDiscount(new BigDecimal("49.98"));
+        order.setTotal(BigDecimal.ZERO);
+
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> paymentService.create(request("0.00")))
+            .isInstanceOf(InvalidPaymentAmountException.class)
+            .hasMessage("Order total must be greater than zero");
+
+        verify(paymentRepository, never()).save(any(Payment.class));
+    }
+
+    @Test
+    void updateStatusRejectsPaidWhenOrderTotalIsNotPositive(){
+        Payment payment = pendingPayment("0.00");
+        order.setDiscount(new BigDecimal("49.98"));
+        order.setTotal(BigDecimal.ZERO);
+
+        when(paymentRepository.findById(10L)).thenReturn(Optional.of(payment));
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> paymentService.updateStatus(10L, statusRequest(PaymentStatus.paid)))
+            .isInstanceOf(InvalidPaymentAmountException.class)
+            .hasMessage("Order total must be greater than zero");
+
+        verify(paymentRepository, never()).save(any(Payment.class));
+        verify(orderRepository, never()).save(any(Order.class));
+        verifyNoInteractions(inventoryService, orderItemRepository);
+    }
+
+    @Test
     void updateStatusDoesNotRecordSaleTwiceWhenStockAlreadyApplied(){
         Payment payment = pendingPayment("49.98");
         order.setStockApplied(true);

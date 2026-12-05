@@ -210,6 +210,11 @@ public class PaymentService {
     }
 
     private void validateAmount(Order order, BigDecimal amount){
+        if(order.getSubtotal() != null && order.getSubtotal().compareTo(BigDecimal.ZERO) > 0
+            && (order.getTotal() == null || order.getTotal().compareTo(BigDecimal.ZERO) <= 0)){
+            throw new InvalidPaymentAmountException("Order total must be greater than zero");
+        }
+
         if(amount == null || amount.compareTo(order.getTotal()) != 0){
             throw new InvalidPaymentAmountException(
                 "Payment amount must equal the order total: expected " + order.getTotal().toPlainString()
