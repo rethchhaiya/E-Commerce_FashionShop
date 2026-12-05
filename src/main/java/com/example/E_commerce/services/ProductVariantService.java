@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -12,9 +13,11 @@ import com.example.E_commerce.dto.responses.ProductVariantResponse;
 import com.example.E_commerce.exception.DuplicateSkuException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
 import com.example.E_commerce.mappers.ProductVariantMapper;
+import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.repository.ProductRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
+import com.example.E_commerce.security.CurrentUserService;
 
 
 @Service 
@@ -23,11 +26,13 @@ public class ProductVariantService {
     private final ProductVariantMapper productVariantMapper;
     private final ProductVariantRepository productVariantRepository;
     private final ProductRepository productRepository;
+    private final CurrentUserService currentUserService;
 
-    public ProductVariantService(ProductVariantMapper productVariantMapper, ProductVariantRepository productVariantRepository, ProductRepository productRepository){
+    public ProductVariantService(ProductVariantMapper productVariantMapper, ProductVariantRepository productVariantRepository, ProductRepository productRepository, CurrentUserService currentUserService){
         this.productVariantMapper = productVariantMapper;
         this.productVariantRepository = productVariantRepository;
         this.productRepository = productRepository;
+        this.currentUserService = currentUserService;
     }
 
     @Transactional 
@@ -61,6 +66,7 @@ public class ProductVariantService {
 
     @Transactional 
     public ProductVariantResponse update(Long id, ProductVariantRequest request){
+        requireAdmin();
         ProductVariant productVariant = getEntity(id);
         
         productVariant.setProductId(request.getProductId());
@@ -77,9 +83,18 @@ public class ProductVariantService {
 
     @Transactional 
     public void delete(Long id){
+        requireAdmin();
         ProductVariant variant = getEntity(id);
         
         productVariantRepository.delete(variant);
+    }
+
+    private void requireAdmin(){
+        Customer current = currentUserService.getCurrentCustomer();
+
+        if(!currentUserService.isAdmin(current)){
+            throw new AccessDeniedException("Only administrators can manage product variants");
+        }
     }
 
     private void validate(ProductVariantRequest request){

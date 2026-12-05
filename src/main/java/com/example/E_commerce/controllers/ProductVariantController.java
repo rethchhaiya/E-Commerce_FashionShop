@@ -48,11 +48,13 @@ public class ProductVariantController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     public ProductVariantResponse update(@PathVariable Long id, @Valid @RequestBody ProductVariantRequest request){
         return productVariantService.update(id, request);
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Void> delete(@PathVariable Long id){
         productVariantService.delete(id);
         return ResponseEntity.noContent().build();

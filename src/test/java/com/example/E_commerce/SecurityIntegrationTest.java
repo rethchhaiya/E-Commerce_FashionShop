@@ -431,6 +431,83 @@ class SecurityIntegrationTest {
             .andExpect(jsonPath("$.total").value(59.97));
     }
 
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void userCannotUpdateOrDeleteProductVariant() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        mockMvc.perform(put("/api/product-variants/" + variant.getId())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(productVariantJson(variant.getProductId(), "HACK-SKU", "Hacked", "0.01", "0.01", 0, false)))
+            .andExpect(status().isForbidden());
+
+        ProductVariant afterUpdate = productVariantRepository.findById(variant.getId()).orElseThrow();
+        assertThat(afterUpdate.getSku()).isEqualTo(variant.getSku());
+        assertThat(afterUpdate.getVariantName()).isEqualTo("Black / Medium");
+        assertThat(afterUpdate.getPrice()).isEqualByComparingTo("19.99");
+        assertThat(afterUpdate.getCost()).isEqualByComparingTo("9.50");
+        assertThat(afterUpdate.getStockQuantity()).isEqualTo(10);
+
+        mockMvc.perform(delete("/api/product-variants/" + variant.getId()))
+            .andExpect(status().isForbidden());
+
+        assertThat(productVariantRepository.findById(variant.getId())).isPresent();
+    }
+
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void adminCanUpdateAndDeleteProductVariant() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        mockMvc.perform(put("/api/product-variants/" + variant.getId())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(productVariantJson(variant.getProductId(), "UPDATED-SKU", "Large / White", "24.99", "11.00", 4, true)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(variant.getId()))
+            .andExpect(jsonPath("$.sku").value("UPDATED-SKU"))
+            .andExpect(jsonPath("$.variantName").value("Large / White"))
+            .andExpect(jsonPath("$.stockQuantity").value(4));
+
+        ProductVariant afterUpdate = productVariantRepository.findById(variant.getId()).orElseThrow();
+        assertThat(afterUpdate.getSku()).isEqualTo("UPDATED-SKU");
+        assertThat(afterUpdate.getPrice()).isEqualByComparingTo("24.99");
+        assertThat(afterUpdate.getCost()).isEqualByComparingTo("11.00");
+        assertThat(afterUpdate.getStockQuantity()).isEqualTo(4);
+
+        mockMvc.perform(delete("/api/product-variants/" + variant.getId()))
+            .andExpect(status().isNoContent());
+
+        assertThat(productVariantRepository.findById(variant.getId())).isEmpty();
+    }
+
+    @Test
+    void anonymousCannotUpdateOrDeleteProductVariant() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        mockMvc.perform(put("/api/product-variants/" + variant.getId())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(productVariantJson(variant.getProductId(), "ANON-SKU", "Anon", "1.00", "1.00", 1, true)))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(delete("/api/product-variants/" + variant.getId()))
+            .andExpect(status().isUnauthorized());
+
+        assertThat(productVariantRepository.findById(variant.getId())).isPresent();
+    }
+
+    @Test
+    void anonymousCanReadProductVariants() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        mockMvc.perform(get("/api/product-variants"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").exists());
+
+        mockMvc.perform(get("/api/product-variants/" + variant.getId()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(variant.getId()));
+    }
+
     private Customer createCustomer(String email, Role role){
         Customer customer = new Customer();
         customer.setUserName("Test " + role);
@@ -476,6 +553,18 @@ class SecurityIntegrationTest {
             "\"orderId\":" + orderId + "," +
             "\"method\":\"card\"," +
             "\"amount\":" + amount +
+        "}";
+    }
+
+    private String productVariantJson(Long productId, String sku, String variantName, String price, String cost, int stock, boolean active){
+        return "{" +
+            "\"productId\":" + productId + "," +
+            "\"sku\":\"" + sku + "\"," +
+            "\"variantName\":\"" + variantName + "\"," +
+            "\"price\":" + price + "," +
+            "\"cost\":" + cost + "," +
+            "\"stockQuantity\":" + stock + "," +
+            "\"isActive\":" + active +
         "}";
     }
 
