@@ -129,7 +129,8 @@ Error: `401` with message `Invalid email or password`.
 | POST/GET/PUT/DELETE `/api/cart-items` | no | own carts' items only | all or filtered |
 | POST/GET/PUT/DELETE `/api/payment` | no | own orders' payments only | all or filtered |
 | PATCH `/api/payment/{id}/status` | no | no | yes |
-| POST/GET/PUT/DELETE `/api/shipment` | no | own orders' shipments only | all or filtered by `orderId` |
+| GET `/api/shipment` | no | own orders' shipments only | all or filtered by `orderId` |
+| POST/PUT/DELETE `/api/shipment` | no | no | yes |
 | PATCH `/api/shipment/{id}/status` | no | no | yes |
 
 Requests for another customer's profile, address, order, cart, cart item, payment, or shipment return `404` to avoid revealing that the resource exists. Missing or invalid tokens return `401`; insufficient roles return `403`.
@@ -1989,7 +1990,7 @@ PayWay payments are created by `POST /api/payway/checkout` with `method` `payway
 
 ## Shipments
 
-Every shipment endpoint requires authentication. A `USER` works only with shipments for their own orders; an `ADMIN` can work with any shipment. A shipment records how an order is fulfilled; creating one does not change inventory or the order status.
+Every shipment endpoint requires authentication. Reading shipments uses owner-or-admin access: a `USER` can read shipments for their own orders, while an `ADMIN` can read any. Creating, updating, and deleting shipments requires `ADMIN`. A shipment records how an order is fulfilled; creating one does not change inventory or the order status.
 
 Status changes are made only through `PATCH /api/shipment/{id}/status`, which requires `ADMIN` and may also update the related order's status.
 
@@ -1997,7 +1998,7 @@ Status changes are made only through `PATCH /api/shipment/{id}/status`, which re
 
 | Field | Type | Required | Example | Notes |
 | --- | --- | --- | --- | --- |
-| orderId | number | yes | `1` | ID of an existing, accessible order |
+| orderId | number | yes | `1` | ID of an existing order |
 | carrier | string | yes | `"DHL"` | Max 100 characters |
 | trackingNumber | string | yes | `"TRK-123456"` | Max 255 characters |
 
@@ -2015,7 +2016,7 @@ Status changes are made only through `PATCH /api/shipment/{id}/status`, which re
 
 ### POST /api/shipment
 
-Create a shipment for an accessible order. The shipment is created with status `pending`, `shippedAt` `null`, and `deliveredAt` `null`. Returns `201 Created`.
+**ADMIN only.** Create a shipment for an order. The shipment is created with status `pending`, `shippedAt` `null`, and `deliveredAt` `null`. Returns `201 Created`.
 
 ```json
 {
@@ -2040,7 +2041,7 @@ Response:
 ```
 
 Errors:
-- `404` with message `Order not found with id: 999` (also when a `USER` targets another customer's order)
+- `404` with message `Order not found with id: 999`
 - `400` (Spring default) for missing or invalid fields
 
 ### GET /api/shipment
@@ -2084,7 +2085,7 @@ Error: `404` with message `Shipment not found with id: 999` (also when a `USER` 
 
 ### PUT /api/shipment/{id}
 
-Update a shipment's order, carrier, and tracking number. Returns `200 OK` with the updated shipment. `status`, `shippedAt`, and `deliveredAt` are not changed by this endpoint.
+**ADMIN only.** Update a shipment's order, carrier, and tracking number. Returns `200 OK` with the updated shipment. `status`, `shippedAt`, and `deliveredAt` are not changed by this endpoint.
 
 Example: `PUT /api/shipment/1`
 
@@ -2138,7 +2139,7 @@ Errors:
 
 ### DELETE /api/shipment/{id}
 
-Returns `200 OK` with an empty body. A `USER` can delete only shipments for their own orders; `ADMIN` can delete any.
+**ADMIN only.** Returns `200 OK` with an empty body. Deletes any shipment.
 
 Example: `DELETE /api/shipment/1`
 

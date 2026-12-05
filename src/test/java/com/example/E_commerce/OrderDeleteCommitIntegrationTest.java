@@ -189,7 +189,7 @@ class OrderDeleteCommitIntegrationTest {
     @Test
     void orderWithShipmentIsRejected() throws Exception {
         Long orderId = createOrder(user);
-        createShipment(orderId, user);
+        createShipment(orderId, admin);
 
         mockMvc.perform(delete("/api/order/" + orderId)
                 .with(SecurityMockMvcRequestPostProcessors.user(user.getEmail()).roles("USER")))

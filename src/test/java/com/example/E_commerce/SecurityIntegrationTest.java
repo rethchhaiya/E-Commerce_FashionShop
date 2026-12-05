@@ -33,6 +33,7 @@ import com.example.E_commerce.models.Category;
 import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.InventoryReason;
 import com.example.E_commerce.models.InventoryTransaction;
+import com.example.E_commerce.models.Order;
 import com.example.E_commerce.models.OrderStatus;
 import com.example.E_commerce.models.Payment;
 import com.example.E_commerce.models.PaymentMethod;
@@ -40,6 +41,8 @@ import com.example.E_commerce.models.PaymentStatus;
 import com.example.E_commerce.models.Product;
 import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.models.Role;
+import com.example.E_commerce.models.Shipment;
+import com.example.E_commerce.models.ShipmentStatus;
 import com.example.E_commerce.repository.CategoryRepository;
 import com.example.E_commerce.repository.CustomerRepository;
 import com.example.E_commerce.repository.InventoryTransactionRepository;
@@ -48,6 +51,7 @@ import com.example.E_commerce.repository.OrderRepository;
 import com.example.E_commerce.repository.PaymentRepository;
 import com.example.E_commerce.repository.ProductRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
+import com.example.E_commerce.repository.ShipmentRepository;
 import com.jayway.jsonpath.JsonPath;
 
 @SpringBootTest
@@ -84,6 +88,9 @@ class SecurityIntegrationTest {
 
     @Autowired
     private PaymentRepository paymentRepository;
+
+    @Autowired
+    private ShipmentRepository shipmentRepository;
 
     private Customer user;
     private Customer other;
@@ -967,6 +974,121 @@ class SecurityIntegrationTest {
             .andExpect(jsonPath("$..unitCost").doesNotExist());
     }
 
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void userCannotCreateShipmentForOwnOrder() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        long before = shipmentRepository.count();
+
+        mockMvc.perform(post("/api/shipment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(shipmentJson(orderId, "DHL", "TRK-USER")))
+            .andExpect(status().isForbidden());
+
+        assertThat(shipmentRepository.count()).isEqualTo(before);
+        assertThat(shipmentRepository.findByOrder_Id(orderId)).isEmpty();
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void userCannotUpdateOrDeleteOwnShipment() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Shipment shipment = insertShipment(orderId, "DHL", "TRK-ORIGINAL");
+
+        mockMvc.perform(put("/api/shipment/" + shipment.getId())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(shipmentJson(orderId, "FedEx", "TRK-HACKED")))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/shipment/" + shipment.getId()))
+            .andExpect(status().isForbidden());
+
+        Shipment unchanged = shipmentRepository.findById(shipment.getId()).orElseThrow();
+        assertThat(unchanged.getCarrier()).isEqualTo("DHL");
+        assertThat(unchanged.getTrackingNumber()).isEqualTo("TRK-ORIGINAL");
+    }
+
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void adminCanCreateUpdateAndDeleteShipment() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+
+        MvcResult created = mockMvc.perform(post("/api/shipment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(shipmentJson(orderId, "DHL", "TRK-CREATED")))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.carrier").value("DHL"))
+            .andReturn();
+        Number shipmentId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(put("/api/shipment/" + shipmentId.longValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(shipmentJson(orderId, "FedEx", "TRK-UPDATED")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.carrier").value("FedEx"))
+            .andExpect(jsonPath("$.trackingNumber").value("TRK-UPDATED"));
+
+        mockMvc.perform(delete("/api/shipment/" + shipmentId.longValue()))
+            .andExpect(status().isOk());
+
+        assertThat(shipmentRepository.findById(shipmentId.longValue())).isEmpty();
+    }
+
+    @Test
+    void anonymousCannotWriteShipments() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderFor(user, variant.getId(), 1);
+        Shipment shipment = insertShipment(orderId, "DHL", "TRK-ORIGINAL");
+        long before = shipmentRepository.count();
+
+        mockMvc.perform(post("/api/shipment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(shipmentJson(orderId, "DHL", "TRK-ANON")))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(put("/api/shipment/" + shipment.getId())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(shipmentJson(orderId, "FedEx", "TRK-HACKED")))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(delete("/api/shipment/" + shipment.getId()))
+            .andExpect(status().isUnauthorized());
+
+        assertThat(shipmentRepository.count()).isEqualTo(before);
+        Shipment unchanged = shipmentRepository.findById(shipment.getId()).orElseThrow();
+        assertThat(unchanged.getCarrier()).isEqualTo("DHL");
+        assertThat(unchanged.getTrackingNumber()).isEqualTo("TRK-ORIGINAL");
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void userCanReadOwnShipmentsButNotAnotherCustomers() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long ownOrderId = createOrderFor(user, variant.getId(), 1);
+        Long otherOrderId = createOrderFor(other, variant.getId(), 1);
+        Shipment own = insertShipment(ownOrderId, "DHL", "TRK-OWN");
+        Shipment another = insertShipment(otherOrderId, "FedEx", "TRK-OTHER");
+
+        mockMvc.perform(get("/api/shipment"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(own.getId()))
+            .andExpect(jsonPath("$[1]").doesNotExist());
+
+        mockMvc.perform(get("/api/shipment/" + own.getId()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(own.getId()))
+            .andExpect(jsonPath("$.trackingNumber").value("TRK-OWN"));
+
+        mockMvc.perform(get("/api/shipment/" + another.getId()))
+            .andExpect(status().isNotFound());
+
+        mockMvc.perform(get("/api/shipment").param("orderId", otherOrderId.toString()))
+            .andExpect(status().isNotFound());
+    }
+
     private Long createOrderWithItem(Long variantId, int quantity) throws Exception {
         MvcResult created = mockMvc.perform(post("/api/order")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -976,6 +1098,36 @@ class SecurityIntegrationTest {
 
         Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
         return orderId.longValue();
+    }
+
+    private Long createOrderFor(Customer owner, Long variantId, int quantity) throws Exception {
+        MvcResult created = mockMvc.perform(post("/api/order")
+                .with(SecurityMockMvcRequestPostProcessors.user(owner.getEmail()).roles(owner.getRole().name()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderWithItemsJson(owner.getId(), variantId, quantity)))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+        return orderId.longValue();
+    }
+
+    private Shipment insertShipment(Long orderId, String carrier, String trackingNumber){
+        Order order = orderRepository.findById(orderId).orElseThrow();
+        Shipment shipment = new Shipment();
+        shipment.setOrder(order);
+        shipment.setCarrier(carrier);
+        shipment.setTrackingNumber(trackingNumber);
+        shipment.setStatus(ShipmentStatus.pending);
+        return shipmentRepository.saveAndFlush(shipment);
+    }
+
+    private String shipmentJson(Long orderId, String carrier, String trackingNumber){
+        return "{" +
+            "\"orderId\":" + orderId + "," +
+            "\"carrier\":\"" + carrier + "\"," +
+            "\"trackingNumber\":\"" + trackingNumber + "\"" +
+        "}";
     }
 
     private Long createPayment(Long orderId, String amount) throws Exception {

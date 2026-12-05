@@ -36,6 +36,7 @@ public class ShipmentController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<ShipmentResponse> create(@Valid @RequestBody ShipmentRequest request){
         return ResponseEntity.status(HttpStatus.CREATED).body(shipmentService.create(request));
     }
@@ -51,6 +52,7 @@ public class ShipmentController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     public ShipmentResponse update(@PathVariable Long id, @Valid @RequestBody ShipmentRequest request){
         return shipmentService.update(id, request);
     }
@@ -62,6 +64,7 @@ public class ShipmentController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     public void delete(@PathVariable Long id){
         shipmentService.delete(id);
     }

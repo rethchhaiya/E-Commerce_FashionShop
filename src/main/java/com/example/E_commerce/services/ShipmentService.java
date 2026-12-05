@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import com.example.E_commerce.dto.requests.ShipmentRequest;
@@ -40,6 +41,7 @@ public class ShipmentService {
 
     @Transactional
     public ShipmentResponse create(ShipmentRequest request){
+        requireAdmin();
         Order order = getAccessibleOrder(request.getOrderId());
 
         Shipment shipment = new Shipment();
@@ -83,6 +85,7 @@ public class ShipmentService {
 
     @Transactional
     public ShipmentResponse update(Long id, ShipmentRequest request){
+        requireAdmin();
         Shipment shipment = getAccessibleShipment(id);
         Order order = getAccessibleOrder(request.getOrderId());
 
@@ -96,6 +99,7 @@ public class ShipmentService {
 
     @Transactional
     public void delete(Long id){
+        requireAdmin();
         shipmentRepository.delete(getAccessibleShipment(id));
     }
 
@@ -173,6 +177,14 @@ public class ShipmentService {
     private void copyRequest(Shipment shipment, ShipmentRequest request){
         shipment.setCarrier(request.getCarrier());
         shipment.setTrackingNumber(request.getTrackingNumber());
+    }
+
+    private void requireAdmin(){
+        Customer current = currentUserService.getCurrentCustomer();
+
+        if(!currentUserService.isAdmin(current)){
+            throw new AccessDeniedException("Only administrators can manage shipments");
+        }
     }
 
     private Order getAccessibleOrder(Long orderId){
