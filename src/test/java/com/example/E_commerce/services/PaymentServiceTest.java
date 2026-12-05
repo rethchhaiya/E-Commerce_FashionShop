@@ -18,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.access.AccessDeniedException;
 
 import com.example.E_commerce.dto.requests.PaymentRequest;
 import com.example.E_commerce.dto.requests.PaymentStatusRequest;
@@ -257,6 +258,18 @@ class PaymentServiceTest {
         assertThat(order.getStatus()).isEqualTo(OrderStatus.refunded);
         assertThat(order.isStockApplied()).isFalse();
         verify(inventoryService).recordReturn(5L, 2, 1L, 1L, InventoryReason.returned, "Payment refunded");
+    }
+
+    @Test
+    void deleteRejectsNonAdminBeforeTouchingRepositories(){
+        when(currentUserService.getCurrentCustomer()).thenReturn(customer);
+        when(currentUserService.isAdmin(customer)).thenReturn(false);
+
+        assertThatThrownBy(() -> paymentService.delete(10L))
+            .isInstanceOf(AccessDeniedException.class)
+            .hasMessage("Only administrators can delete payments");
+
+        verifyNoInteractions(paymentRepository, orderRepository, orderItemRepository, inventoryService);
     }
 
     private Payment pendingPayment(String amount){

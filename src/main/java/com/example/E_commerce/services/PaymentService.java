@@ -5,12 +5,14 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.example.E_commerce.dto.requests.PaymentRequest;
 import com.example.E_commerce.dto.requests.PaymentStatusRequest;
 import com.example.E_commerce.dto.responses.PaymentResponse;
+import com.example.E_commerce.exception.InvalidOrderStateException;
 import com.example.E_commerce.exception.InvalidPaymentAmountException;
 import com.example.E_commerce.exception.InvalidPaymentStatusException;
 import com.example.E_commerce.exception.ResourceNotFoundException;
@@ -106,7 +108,15 @@ public class PaymentService {
 
     @Transactional
     public void delete(Long id){
-        paymentRepository.delete(getAccessiblePayment(id));
+        requireAdmin();
+        Payment payment = getAccessiblePayment(id);
+
+        // TODO: add a void/audit workflow for non-pending payments instead of deleting them.
+        if(payment.getStatus() != PaymentStatus.pending){
+            throw new InvalidOrderStateException("Only pending payments can be deleted");
+        }
+
+        paymentRepository.delete(payment);
     }
 
     @Transactional
@@ -219,6 +229,14 @@ public class PaymentService {
             throw new InvalidPaymentAmountException(
                 "Payment amount must equal the order total: expected " + order.getTotal().toPlainString()
                 + ", got " + (amount == null ? "null" : amount.toPlainString()));
+        }
+    }
+
+    private void requireAdmin(){
+        Customer current = currentUserService.getCurrentCustomer();
+
+        if(!currentUserService.isAdmin(current)){
+            throw new AccessDeniedException("Only administrators can delete payments");
         }
     }
 

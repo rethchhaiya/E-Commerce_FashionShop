@@ -34,6 +34,7 @@ import com.example.E_commerce.models.Customer;
 import com.example.E_commerce.models.InventoryReason;
 import com.example.E_commerce.models.InventoryTransaction;
 import com.example.E_commerce.models.OrderStatus;
+import com.example.E_commerce.models.PaymentStatus;
 import com.example.E_commerce.models.Product;
 import com.example.E_commerce.models.ProductVariant;
 import com.example.E_commerce.models.Role;
@@ -42,6 +43,7 @@ import com.example.E_commerce.repository.CustomerRepository;
 import com.example.E_commerce.repository.InventoryTransactionRepository;
 import com.example.E_commerce.repository.OrderItemRepository;
 import com.example.E_commerce.repository.OrderRepository;
+import com.example.E_commerce.repository.PaymentRepository;
 import com.example.E_commerce.repository.ProductRepository;
 import com.example.E_commerce.repository.ProductVariantRepository;
 import com.jayway.jsonpath.JsonPath;
@@ -77,6 +79,9 @@ class SecurityIntegrationTest {
 
     @Autowired
     private OrderItemRepository orderItemRepository;
+
+    @Autowired
+    private PaymentRepository paymentRepository;
 
     private Customer user;
     private Customer other;
@@ -584,6 +589,107 @@ class SecurityIntegrationTest {
 
     @Test
     @WithMockUser(username = "user@test.local", roles = "USER")
+    void userCannotDeleteOwnPendingPayment() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Long paymentId = createPayment(orderId, "19.99");
+
+        mockMvc.perform(delete("/api/payment/" + paymentId))
+            .andExpect(status().isForbidden());
+
+        assertThat(paymentRepository.findById(paymentId)).isPresent();
+    }
+
+    @Test
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void adminCanDeletePendingPaymentWithoutChangingOrderOrStock() throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Long paymentId = createPayment(orderId, "19.99");
+
+        mockMvc.perform(delete("/api/payment/" + paymentId))
+            .andExpect(status().isOk());
+
+        assertThat(paymentRepository.findById(paymentId)).isEmpty();
+
+        var order = orderRepository.findById(orderId).orElseThrow();
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.pending);
+        assertThat(order.isStockApplied()).isFalse();
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(10);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = PaymentStatus.class, names = {"paid", "failed", "refunded"})
+    @WithMockUser(username = "admin@test.local", roles = "ADMIN")
+    void adminCannotDeleteNonPendingPayment(PaymentStatus status) throws Exception {
+        ProductVariant variant = createVariant(10);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Long paymentId = createPayment(orderId, "19.99");
+
+        var payment = paymentRepository.findById(paymentId).orElseThrow();
+        payment.setStatus(status);
+        paymentRepository.saveAndFlush(payment);
+
+        mockMvc.perform(delete("/api/payment/" + paymentId))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("Only pending payments can be deleted"));
+
+        assertThat(paymentRepository.findById(paymentId)).isPresent();
+        assertThat(orderRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(OrderStatus.pending);
+    }
+
+    @Test
+    void anonymousCannotDeletePayment() throws Exception {
+        ProductVariant variant = createVariant(10);
+
+        MvcResult orderCreated = mockMvc.perform(post("/api/order")
+                .with(SecurityMockMvcRequestPostProcessors.user("user@test.local").roles("USER"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderWithItemsJson(user.getId(), variant.getId(), 1)))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number orderId = JsonPath.read(orderCreated.getResponse().getContentAsString(), "$.id");
+
+        MvcResult paymentCreated = mockMvc.perform(post("/api/payment")
+                .with(SecurityMockMvcRequestPostProcessors.user("user@test.local").roles("USER"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(paymentJson(orderId.longValue(), "19.99")))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number paymentId = JsonPath.read(paymentCreated.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(delete("/api/payment/" + paymentId))
+            .andExpect(status().isUnauthorized());
+
+        assertThat(paymentRepository.findById(paymentId.longValue())).isPresent();
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
+    void customerCannotDeletePaidPayment() throws Exception {
+        ProductVariant variant = createVariant(100);
+        Long orderId = createOrderWithItem(variant.getId(), 1);
+        Long paymentId = createPayment(orderId, "19.99");
+
+        mockMvc.perform(patch("/api/payment/" + paymentId + "/status")
+                .with(SecurityMockMvcRequestPostProcessors.user("admin@test.local").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"paid\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("paid"));
+
+        mockMvc.perform(delete("/api/payment/" + paymentId))
+            .andExpect(status().isForbidden());
+
+        assertThat(paymentRepository.findById(paymentId).orElseThrow().getStatus()).isEqualTo(PaymentStatus.paid);
+        assertThat(orderRepository.findById(orderId).orElseThrow().getStatus()).isEqualTo(OrderStatus.paid);
+        assertThat(productVariantRepository.findById(variant.getId()).orElseThrow().getStockQuantity()).isEqualTo(99);
+    }
+
+    @Test
+    @WithMockUser(username = "user@test.local", roles = "USER")
     void userCannotUpdateOrDeleteProductVariant() throws Exception {
         ProductVariant variant = createVariant(10);
 
@@ -668,6 +774,17 @@ class SecurityIntegrationTest {
 
         Number orderId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
         return orderId.longValue();
+    }
+
+    private Long createPayment(Long orderId, String amount) throws Exception {
+        MvcResult created = mockMvc.perform(post("/api/payment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(paymentJson(orderId, amount)))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        Number paymentId = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+        return paymentId.longValue();
     }
 
     private String orderItemJson(Long orderId, Long variantId, int quantity){
